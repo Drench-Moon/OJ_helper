@@ -69,6 +69,11 @@
           try{window.parent.postMessage({type:'__ojh_try_inject_done',id:ev.data.id,ok:!!(r&&r.ok),mode:r&&r.mode},'*')}catch(_){}
         });
       }
+      if(ev.data.type==='__ojh_try_read'&&ev.source===window.parent){
+        sendBypass('read_code',null,3000).then(r=>{
+          try{window.parent.postMessage({type:'__ojh_try_read_done',id:ev.data.id,ok:!!(r&&r.ok),code:(r&&r.code)||'',partial:!!(r&&r.partial)},'*')}catch(_){}
+        });
+      }
     });
     // 绑定到 document 和 window（捕获阶段，且早于编辑器脚本注册）
     document.addEventListener('keydown',dispatch,true);
@@ -297,7 +302,7 @@
         const b=document.createElement('div');
         b.id='ojh-update-banner';
         b.innerHTML='<span>🎉 新版本 v'+esc(info.latest)+' 已发布（当前 v'+esc(info.local)+'）</span><span class="ojh-up-btn">点此更新</span>';
-        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.31','_blank');
+        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.32','_blank');
         drawer.insertBefore(b,drawer.firstChild);
       });
     }catch(_){}
@@ -353,6 +358,23 @@
           try{window.frames[i].postMessage({type:'__ojh_try_inject',id,text},'*')}catch(_){}
         }
       }catch(_){}
+    });
+  }
+  // iframe 里的编辑器：向所有子 frame 询问代码，谁读到算谁
+  function frameReadCode(){
+    return new Promise(res=>{
+      try{if(!window.frames||!window.frames.length){res(null);return}}catch(_){res(null);return}
+      const id='ojhr_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+      let done=false;
+      const finish=v=>{if(done)return;done=true;try{window.removeEventListener('message',onMsg)}catch(_){}clearTimeout(timer);res(v)};
+      const onMsg=ev=>{
+        const d=ev.data;
+        if(!d||d.type!=='__ojh_try_read_done'||d.id!==id)return;
+        if(d.ok&&typeof d.code==='string'&&d.code.trim())finish({ok:true,code:d.code,partial:!!d.partial});
+      };
+      window.addEventListener('message',onMsg);
+      const timer=setTimeout(()=>finish(null),1500);
+      try{for(let i=0;i<window.frames.length;i++){try{window.frames[i].postMessage({type:'__ojh_try_read',id},'*')}catch(_){}}}catch(_){}
     });
   }
   async function forcePaste(){
@@ -1044,10 +1066,11 @@ int main(){
       e.preventDefault();
       const sx=e.clientX-dlg.offsetLeft,sy=e.clientY-dlg.offsetTop;
       bar.setPointerCapture(e.pointerId);
-      // 允许向下拖到屏幕外，但必须保留标题栏可见（最多隐藏到只剩标题栏）
+      // 允许向下/向左拖到屏幕外，但必须保留标题栏或一小段可见（不能被完全隐藏）
       const mv=ev=>{
         const keep=Math.max(26,(bar.offsetHeight||34)-2);   // 标题栏高度
-        const x=Math.max(0,Math.min(ev.clientX-sx,window.innerWidth-dlg.offsetWidth));
+        const minVis=72;                                    // 横向至少保留的可见宽度
+        const x=Math.max(minVis-dlg.offsetWidth,Math.min(ev.clientX-sx,window.innerWidth-minVis));
         const y=Math.max(0,Math.min(ev.clientY-sy,window.innerHeight-keep));
         dlg.style.left=x+'px';dlg.style.top=y+'px';
       };
@@ -1106,6 +1129,9 @@ int main(){
     if(checkDialog){checkDialog.remove();checkDialog=null}
     checkDialog=document.createElement('div');
     checkDialog.id='ojh-checkdialog';
+    // 初始大小约为屏幕的 1/3（宽高各自计算，带上下限）
+    checkDialog.style.width=Math.max(300,Math.min(520,Math.round(window.innerWidth/3)))+'px';
+    checkDialog.style.height=Math.max(240,Math.min(460,Math.round(window.innerHeight/3)))+'px';
     checkDialog.innerHTML=`
       <div class="ojh-hkhd"><span>🧪 代码检查</span><span class="ojh-hkclose" id="ojh-checkclose">✕</span></div>
       <div class="ojh-checkbody">
@@ -1125,13 +1151,18 @@ int main(){
     const resEl=checkDialog.querySelector('#ojh-check-result');
     try{const e=extract();probEl.value=(e.text||'').trim()||problem.value||''}catch(_){probEl.value=problem.value||''}
     const readCode=async(silent)=>{
-      const r=await sendBypass('read_code',null,3000);
+      let r=await sendBypass('read_code',null,3000);
+      // 本 frame 没读到：向所有 iframe 询问（编辑器可能在子 frame 里）
+      if(!(r&&r.ok&&typeof r.code==='string'&&r.code.trim())){
+        const fr=await frameReadCode();
+        if(fr&&typeof fr.code==='string'&&fr.code.trim())r=fr;
+      }
       if(r&&r.ok&&typeof r.code==='string'&&r.code.trim()){
         codeEl.value=r.code;
         if(!silent)showToast(r.partial?'已读取（可能不完整，建议手动核对）':'已读取编辑器代码（'+r.code.length+' 字符）');
         return true;
       }
-      if(!silent)showToast('没找到编辑器代码，请手动粘贴到框内');
+      if(!silent)showToast(r&&r.why==='unknown-action'?'扩展刚更新：请按 F5 刷新页面后再试':'没找到编辑器代码，请手动粘贴到框内');
       return false;
     };
     // 打开时自动读：首读失败 600ms 后再试一次（编辑器可能还没挂载好），仍失败给出明确提示

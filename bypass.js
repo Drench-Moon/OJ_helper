@@ -296,6 +296,39 @@
     }
     return guessEditable();
   }
+  // 只找"已知代码编辑器"里面积最大的可见实例（读取代码专用，避免误选搜索框/下拉框）
+  function guessEditorOnly() {
+    try {
+      let best = null, bestArea = 0;
+      for (const s of ['.cm-editor', '.CodeMirror', '.ace_editor', '.monaco-editor']) {
+        const list = document.querySelectorAll(s);
+        for (const el of list) {
+          if (el.closest('[id^="ojh-"]')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 60 || r.height < 16) continue;
+          let cs;
+          try { cs = getComputedStyle(el); } catch (_) { continue; }
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+          const area = r.width * r.height;
+          if (area > bestArea) { bestArea = area; best = el; }
+        }
+      }
+      if (best) return editableFrom(best);
+    } catch (_) {}
+    return null;
+  }
+  // 读取代码目标解析：代码编辑器优先 → 焦点 → 鼠标落点 → 普通输入框
+  function resolveCodeTarget() {
+    let t = guessEditorOnly();
+    if (t) return t;
+    t = activeEditable();
+    if (t) return t;
+    if (LAST_POINTER_TARGET && Date.now() - LAST_POINTER_AT < 15000) {
+      t = editableFrom(LAST_POINTER_TARGET);
+      if (t) return t;
+    }
+    return guessEditable();
+  }
 
   /* ===== 8. 内容快照（检测网站是否放行粘贴） ===== */
   function snapshotOf(t) {
@@ -534,7 +567,7 @@
 
   /* ===== 9e. 读取编辑器完整代码（代码检查用，读内部文档，不受滚动/虚拟化影响） ===== */
   function readCodeFromEditor() {
-    const t = resolveTarget(null);
+    const t = resolveCodeTarget();
     if (!t) return { ok: false, why: 'no-target' };
     try {
       switch (t.kind) {
