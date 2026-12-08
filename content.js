@@ -302,7 +302,7 @@
         const b=document.createElement('div');
         b.id='ojh-update-banner';
         b.innerHTML='<span>🎉 新版本 v'+esc(info.latest)+' 已发布（当前 v'+esc(info.local)+'）</span><span class="ojh-up-btn">点此更新</span>';
-        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.32','_blank');
+        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.33','_blank');
         drawer.insertBefore(b,drawer.firstChild);
       });
     }catch(_){}
@@ -1056,8 +1056,8 @@ int main(){
     window.__ojhCapturing=true;
     setTimeout(()=>{document.addEventListener('keydown',kd,true)},50);
   }
-  // 弹窗定位：悬浮球右下方，绝不遮挡悬浮球；溢出时镜像到左侧/上方
-  function makeDraggable(dlg){
+  // 弹窗定位：悬浮球右下方，绝不遮挡悬浮球；溢出时镜像到左侧/上方；悬浮球隐藏时居中显示
+  function makeDraggable(dlg, onEnd){
     const bar=dlg.querySelector('.ojh-hkhd');
     if(!bar)return;
     bar.style.cursor='move';bar.style.userSelect='none';
@@ -1074,9 +1074,23 @@ int main(){
         const y=Math.max(0,Math.min(ev.clientY-sy,window.innerHeight-keep));
         dlg.style.left=x+'px';dlg.style.top=y+'px';
       };
-      const up=()=>{bar.removeEventListener('pointermove',mv);bar.removeEventListener('pointerup',up)};
+      const up=()=>{bar.removeEventListener('pointermove',mv);bar.removeEventListener('pointerup',up);if(onEnd)try{onEnd()}catch(_){}};
       bar.addEventListener('pointermove',mv);bar.addEventListener('pointerup',up);
     });
+  }
+  function placeDialog(dlg){
+    const fr=fab.getBoundingClientRect();
+    const w=dlg.offsetWidth,h=dlg.offsetHeight;
+    // 悬浮球隐藏时没有定位参照：居中偏上显示，避免跑到左上角
+    if(!fr.width||!fr.height){
+      dlg.style.left=Math.max(8,Math.round((window.innerWidth-w)/2))+'px';
+      dlg.style.top=Math.max(8,Math.round((window.innerHeight-h)/3))+'px';
+      return;
+    }
+    let x=fr.right+12,y=fr.bottom+12;
+    if(x+w>window.innerWidth-8)x=Math.max(8,fr.left-w-12);
+    if(y+h>window.innerHeight-8)y=Math.max(8,fr.top-h-12);
+    dlg.style.left=x+'px';dlg.style.top=y+'px';
   }
   function placeDialog(dlg){
     const fr=fab.getBoundingClientRect();
@@ -1122,16 +1136,17 @@ int main(){
     setTimeout(()=>document.addEventListener('pointerdown',function h(ev){if(hkDialog&&!hkDialog.contains(ev.target)){closeHkDialog();document.removeEventListener('pointerdown',h,true)}},true),0);
   }
   // ===== 代码检查弹窗：读取右侧编辑器已有代码，让 AI 分析为什么不能完成题目 =====
-  let checkDialog=null,checkBusy=false;
+  let checkDialog=null,checkBusy=false,checkBoxState=null;
   function closeCheckDialog(){if(checkDialog){checkDialog.remove();checkDialog=null}}
   function openCheckDialog(){
     closeMenu();closeHkDialog();closePrefDialog();
     if(checkDialog){checkDialog.remove();checkDialog=null}
     checkDialog=document.createElement('div');
     checkDialog.id='ojh-checkdialog';
-    // 初始大小约为屏幕的 1/3（宽高各自计算，带上下限）
+    // 初始大小约为屏幕的 1/3（宽高各自计算，带上下限）；再次打开沿用上次调整后的大小与位置
     checkDialog.style.width=Math.max(300,Math.min(520,Math.round(window.innerWidth/3)))+'px';
     checkDialog.style.height=Math.max(240,Math.min(460,Math.round(window.innerHeight/3)))+'px';
+    if(checkBoxState){if(checkBoxState.w)checkDialog.style.width=checkBoxState.w+'px';if(checkBoxState.h)checkDialog.style.height=checkBoxState.h+'px'}
     checkDialog.innerHTML=`
       <div class="ojh-hkhd"><span>🧪 代码检查</span><span class="ojh-hkclose" id="ojh-checkclose">✕</span></div>
       <div class="ojh-checkbody">
@@ -1144,7 +1159,16 @@ int main(){
         <div class="ojh-result" id="ojh-check-result" style="display:none"></div>
       </div>
       <div id="ojh-check-resize" title="拖动调整大小"></div>`;
-    attachOjh(checkDialog);placeDialog(checkDialog);makeDraggable(checkDialog);
+    attachOjh(checkDialog);
+    // 恢复上次位置；首次打开才按悬浮球定位（悬浮球隐藏时居中，不再跳到左上角）
+    if(checkBoxState&&typeof checkBoxState.x==='number'){
+      const minVis=72,keep=36;
+      const x=Math.max(minVis-checkDialog.offsetWidth,Math.min(checkBoxState.x,window.innerWidth-minVis));
+      const y=Math.max(0,Math.min(checkBoxState.y,window.innerHeight-keep));
+      checkDialog.style.left=x+'px';checkDialog.style.top=y+'px';
+    } else placeDialog(checkDialog);
+    const saveCheckBox=()=>{if(!checkDialog)return;checkBoxState={x:parseFloat(checkDialog.style.left)||0,y:parseFloat(checkDialog.style.top)||0,w:checkDialog.offsetWidth,h:checkDialog.offsetHeight}};
+    makeDraggable(checkDialog,saveCheckBox);
     checkDialog.querySelector('#ojh-checkclose').onclick=closeCheckDialog;
     const probEl=checkDialog.querySelector('#ojh-check-problem');
     const codeEl=checkDialog.querySelector('#ojh-check-code');
@@ -1165,12 +1189,33 @@ int main(){
       if(!silent)showToast(r&&r.why==='unknown-action'?'扩展刚更新：请按 F5 刷新页面后再试':'没找到编辑器代码，请手动粘贴到框内');
       return false;
     };
-    // 打开时自动读：首读失败 600ms 后再试一次（编辑器可能还没挂载好），仍失败给出明确提示
+    // 检查：手动点按钮，或打开后自动读取成功时直接执行
+    const runCheck=async()=>{
+      const btn=checkDialog.querySelector('#ojh-check-run');
+      if(checkBusy){showToast('正在检查，请稍候');return}
+      const prob=probEl.value.trim(),code=codeEl.value.trim();
+      if(prob.length<20){showToast('题目太短，请先抓取或手动粘贴题目');return}
+      if(code.length<5){showToast('请先读取或粘贴要检查的代码');return}
+      checkBusy=true;btn.disabled=true;btn.textContent='检查中…';
+      resEl.style.display='block';resEl.innerHTML='<b>正在分析现有代码…</b>';
+      try{
+        const payload={title:title.value.trim(),language:lang.value,problem:prob,code:code,previous:(answer.value||'').trim().slice(0,6000)};
+        const d=await new Promise((res,rej)=>{
+          try{chrome.runtime.sendMessage({type:'OJ_CHECK',payload},r=>{const le=chrome.runtime.lastError;if(le)rej(new Error(le.message));else res(r||{})});}catch(e){rej(e)}
+        });
+        if(!d.ok)throw new Error(d.error||'未知错误');
+        const txt=String(d.answer||'').trim();
+        resEl.innerHTML='<div style="font-size:13px;line-height:1.7;color:#0f172a">'+esc(txt)+'</div>';
+      }catch(e){resEl.innerHTML='<b>检查失败：</b>'+esc(e.message||e)}
+      finally{checkBusy=false;btn.disabled=false;btn.textContent='开始检查'}
+    };
+    const maybeAutoRun=()=>{if(checkDialog&&!checkBusy&&probEl.value.trim().length>=20&&codeEl.value.trim().length>=5)runCheck()};
+    // 打开时自动读：读到后直接自动检查；首读失败 600ms 后重试一次（编辑器可能还没挂载好）
     (async()=>{
-      if(await readCode(true))return;
+      if(await readCode(true)){maybeAutoRun();return}
       setTimeout(async()=>{
-        if(codeEl.value.trim())return;
-        if(await readCode(true))return;
+        if(codeEl.value.trim()){maybeAutoRun();return}
+        if(await readCode(true)){maybeAutoRun();return}
         codeEl.placeholder='未自动读取到代码：请把右侧代码框里的内容粘贴到这里';
       },600);
     })();
@@ -1186,28 +1231,11 @@ int main(){
         const h=Math.max(220,Math.min(window.innerHeight-8,st.h+(ev.clientY-st.my)));
         checkDialog.style.width=w+'px';checkDialog.style.height=h+'px';
       };
-      const up=()=>{rsz.removeEventListener('pointermove',mv);rsz.removeEventListener('pointerup',up)};
+      const up=()=>{rsz.removeEventListener('pointermove',mv);rsz.removeEventListener('pointerup',up);saveCheckBox()};
       rsz.addEventListener('pointermove',mv);rsz.addEventListener('pointerup',up);
     });
     checkDialog.querySelector('#ojh-check-read').onclick=()=>readCode(false);
-    checkDialog.querySelector('#ojh-check-run').onclick=async()=>{
-      const btn=checkDialog.querySelector('#ojh-check-run');
-      if(checkBusy){showToast('正在检查，请稍候');return}
-      const prob=probEl.value.trim(),code=codeEl.value.trim();
-      if(prob.length<20){showToast('题目太短，请先抓取或手动粘贴题目');return}
-      if(code.length<5){showToast('请先读取或粘贴要检查的代码');return}
-      checkBusy=true;btn.disabled=true;btn.textContent='检查中…';
-      resEl.style.display='block';resEl.innerHTML='<b>正在分析现有代码…</b>';
-      try{
-        const payload={title:title.value.trim(),language:lang.value,problem:prob,code:code,previous:(answer.value||'').trim().slice(0,6000)};
-        const d=await new Promise((res,rej)=>{
-          try{chrome.runtime.sendMessage({type:'OJ_CHECK',payload},r=>{const le=chrome.runtime.lastError;if(le)rej(new Error(le.message));else res(r||{})});}catch(e){rej(e)}
-        });
-        if(!d.ok)throw new Error(d.error||'未知错误');
-        resEl.innerHTML=renderMd(d.answer||'');
-      }catch(e){resEl.innerHTML='<b>检查失败：</b>'+esc(e.message||e)}
-      finally{checkBusy=false;btn.disabled=false;btn.textContent='开始检查'}
-    };
+    checkDialog.querySelector('#ojh-check-run').onclick=runCheck;
     setTimeout(()=>document.addEventListener('pointerdown',function h(ev){if(checkDialog&&!checkDialog.contains(ev.target)){closeCheckDialog();document.removeEventListener('pointerdown',h,true)}},true),0);
   }
 
