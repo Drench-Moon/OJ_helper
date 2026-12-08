@@ -40,7 +40,7 @@
   function topFire(action){try{window.top.postMessage({type:'__ojh_hotkey',action},'*')}catch(_){}}
   if(!IS_TOP){
     // 键位先用默认值同步绑定，保证沙箱 iframe 里 chrome.storage 不可用时快捷键依然生效
-    let hk={alt:true,key:'g'}, thk={alt:true,key:'s'}, chk={alt:true,key:'c'}, rhk={alt:true,shift:true,key:'r'};
+    let hk={alt:true,key:'g'}, thk={alt:true,key:'s'}, chk={alt:true,key:'c'}, phk={alt:true,key:'v'}, rhk={alt:true,shift:true,key:'r'};
     const dispatch=(e)=>{
       if(e.__ojhHandled)return;   // document / window 两处都绑了，同一事件只转发一次
       e.__ojhHandled=true;
@@ -49,17 +49,23 @@
       else if(combo(e,chk)){e.preventDefault();e.stopPropagation();topFire('copysilent')}
       else if(combo(e,thk)){e.preventDefault();e.stopPropagation();topFire('toggle')}
       else if(rhk.key!=='none'&&combo(e,rhk)){e.preventDefault();e.stopPropagation();topFire('reset')}
-      else if(e.altKey&&!e.ctrlKey&&!e.shiftKey&&(e.key||'').toLowerCase()==='v'){
-        // Alt+V：子 frame 本地注入（焦点就在本 frame 的编辑器里），先向顶层要最近复制的代码
+      else if(phk.key!=='none'&&combo(e,phk)){
+        // 强制粘贴：焦点在本 frame 的编辑器里，先向顶层要最近复制的代码
         e.preventDefault();e.stopPropagation();
         topFire('getlast');
       }
     };
-    // 收到顶层下发的最近复制文本 → 注入本 frame 的焦点编辑器
+    // 接收顶层消息：最近复制文本注入 / 广播注入任务
     window.addEventListener('message',ev=>{
-      if(ev.data&&ev.data.type==='__ojh_last'&&typeof ev.data.text==='string'&&ev.data.text){
-        sendBypass('inject',ev.data.text,3000).then(r=>{
-          try{window.top.postMessage({type:'__ojh_inject_done',ok:!!(r&&r.ok)},'*')}catch(_){}
+      if(!ev.data)return;
+      if(ev.data.type==='__ojh_last'&&typeof ev.data.text==='string'&&ev.data.text){
+        sendBypass('inject_guarded',ev.data.text,20000).then(r=>{
+          try{window.top.postMessage({type:'__ojh_inject_done',ok:!!(r&&r.ok),mode:r&&r.mode},'*')}catch(_){}
+        });
+      }
+      if(ev.data.type==='__ojh_try_inject'&&ev.source===window.parent&&typeof ev.data.text==='string'&&ev.data.text){
+        sendBypass('inject_guarded',ev.data.text,20000).then(r=>{
+          try{window.parent.postMessage({type:'__ojh_try_inject_done',id:ev.data.id,ok:!!(r&&r.ok),mode:r&&r.mode},'*')}catch(_){}
         });
       }
     });
@@ -73,10 +79,13 @@
     };
     document.addEventListener('fullscreenchange',rebindSubFs);
     setTimeout(rebindSubFs,300); setTimeout(rebindSubFs,1200);
-    // 异步读取用户自定义键位，读不到就保持默认
+    // 异步读取用户自定义键位（设置存在 ojh_settings_v1 里），读不到就保持默认
     try{
-      chrome.storage.local.get(['hotkey','toggleHotkey','copyHotkey','resetHotkey'],cfg=>{
-        hk=cfg.hotkey||hk; thk=cfg.toggleHotkey||thk; chk=cfg.copyHotkey||chk; rhk=cfg.resetHotkey||rhk;
+      chrome.storage.local.get('ojh_settings_v1',cfg=>{
+        const s=cfg&&cfg.ojh_settings_v1;
+        if(!s)return;
+        hk=s.hotkey||hk; thk=s.toggleHotkey||thk; chk=s.copyHotkey||chk; phk=s.pasteHotkey||phk;
+        if(s.resetHotkey)rhk=s.resetHotkey;
       });
     }catch(_){}
     // 热重载探活：应答 background 的 ping，证明本帧脚本仍然可用
@@ -273,7 +282,7 @@
         const b=document.createElement('div');
         b.id='ojh-update-banner';
         b.innerHTML='<span>🎉 新版本 v'+esc(info.latest)+' 已发布（当前 v'+esc(info.local)+'）</span><span class="ojh-up-btn">点此更新</span>';
-        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.27','_blank');
+        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.28','_blank');
         drawer.insertBefore(b,drawer.firstChild);
       });
     }catch(_){}
@@ -310,13 +319,46 @@
       document.body.removeChild(a);
     });
   }
-  // Alt+V：强制粘贴——回滚守卫注入（先快速注入，被网站回滚时自动分块模拟打字重试）
+  // 强制粘贴：回滚守卫注入（快速 → 分块 → 逐字模拟），本地失败再广播给所有 iframe 尝试
+  function frameBroadcastInject(text){
+    return new Promise(res=>{
+      try{if(!window.frames||!window.frames.length){res(null);return}}catch(_){res(null);return}
+      const id='ojhf_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+      let done=false;
+      const finish=v=>{if(done)return;done=true;try{window.removeEventListener('message',onMsg)}catch(_){}clearTimeout(timer);res(v)};
+      const onMsg=ev=>{
+        const d=ev.data;
+        if(!d||d.type!=='__ojh_try_inject_done'||d.id!==id)return;
+        if(d.ok)finish({ok:true,mode:d.mode||'frame'});
+      };
+      window.addEventListener('message',onMsg);
+      const timer=setTimeout(()=>finish(null),2500);
+      try{
+        for(let i=0;i<window.frames.length;i++){
+          try{window.frames[i].postMessage({type:'__ojh_try_inject',id,text},'*')}catch(_){}
+        }
+      }catch(_){}
+    });
+  }
   async function forcePaste(){
-    if(!__ojhLastCopied){showToast('还没有可粘贴的代码，请先 Alt+C 生成');return}
+    if(!__ojhLastCopied){showToast('还没有可粘贴的代码，请先按 '+hkLabel('copyHotkey')+' 复制');return}
     showToast('正在注入代码…');
-    const r=await sendBypass('inject_guarded',__ojhLastCopied,30000);
-    if(r&&r.ok){showToast(r.mode==='chunked'?'已注入（分块模式，绕过行为分析）':'已注入编辑器（绕过粘贴检测）');return}
-    showToast(r&&r.why==='rollback-detected'?'注入被网站回滚，请手动粘贴':'注入失败：请先点一下代码编辑器再按 Alt+V');
+    let r=await sendBypass('inject_guarded',__ojhLastCopied,30000);
+    if(!(r&&r.ok)){
+      const f=await frameBroadcastInject(__ojhLastCopied);
+      if(f)r=f;
+    }
+    if(r&&r.ok){
+      const m=r.mode;
+      if(m==='chunked')showToast('已注入（分块模式，绕过行为分析）');
+      else if(m==='typed')showToast('已注入（模拟输入模式）');
+      else if(m==='typed-unsure')showToast('已尝试注入，请检查代码是否插入编辑器');
+      else showToast('已注入编辑器（绕过粘贴检测）');
+      return;
+    }
+    showToast((r&&r.why==='rollback-detected')
+      ? '注入被网站回滚，请手动 Ctrl+V 或检查编辑器'
+      : '没找到代码编辑器：点一下右侧代码区（'+hkLabel('pasteHotkey')+'）再试，或手动 Ctrl+V');
   }
   function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
   // 给单语句控制体补大括号（跳过字符串/字符/注释/预处理行）
@@ -849,6 +891,28 @@ int main(){
   // meta theme-color 常常是品牌蓝、和页面深浅无关，所以放到后面当备选
   function detectSiteTheme(){
     try{
+      // 1) 优先按「用户实际看到的底色」取样：视口多点采样，从落点元素向上找第一个不透明背景。
+      //    很多 SPA 的 body 是白色，但整页被深色 #app 容器盖住——从 body 找会误判成白球
+      const findOpaque=(node)=>{
+        let el=node;
+        while(el&&el.nodeType===1){
+          if(el.closest&&el.closest('[id^="ojh-"]'))return null;   // 不采样我们自己的 UI
+          const bg=getComputedStyle(el).backgroundColor;
+          if(parseColor(bg))return bg;
+          el=el.parentElement;
+        }
+        return null;
+      };
+      const pts=[[0.5,0.5],[0.62,0.45],[0.5,0.8],[0.12,0.5]];
+      for(const p of pts){
+        try{
+          const n=document.elementFromPoint(Math.floor(window.innerWidth*p[0]),Math.floor(window.innerHeight*p[1]));
+          if(!n)continue;
+          const c=findOpaque(n);
+          if(c)return c;
+        }catch(_){}
+      }
+      // 2) 退回 body 向上的旧逻辑
       let el=document.body;
       while(el&&el!==document){
         const bg=getComputedStyle(el).backgroundColor;
@@ -873,7 +937,7 @@ int main(){
     }catch(_){}
     return '#2563eb';
   }
-  let settings={visible:true,hotkey:{alt:true,ctrl:false,shift:false,key:'g'},toggleHotkey:{alt:true,ctrl:false,shift:false,key:'s'},copyHotkey:{alt:true,ctrl:false,shift:false,key:'c'},resetHotkey:{alt:true,ctrl:false,shift:true,key:'r'},theme:'site',codePrefs:'',noComments:false,perturb:false};
+  let settings={visible:true,hotkey:{alt:true,ctrl:false,shift:false,key:'g'},toggleHotkey:{alt:true,ctrl:false,shift:false,key:'s'},copyHotkey:{alt:true,ctrl:false,shift:false,key:'c'},pasteHotkey:{alt:true,ctrl:false,shift:false,key:'v'},resetHotkey:{alt:true,ctrl:false,shift:true,key:'r'},theme:'site',codePrefs:'',noComments:false,perturb:false};
   function saveSettings(){storage.set(SETTINGS_KEY,settings)}
   function hkTextOf(hk){if(hk.key==='none')return '无';return (hk.ctrl?'Ctrl+':'')+(hk.alt?'Alt+':'')+(hk.shift?'Shift+':'')+hk.key.toUpperCase()}
   function hkText(){return hkTextOf(settings.hotkey)}
@@ -921,7 +985,7 @@ int main(){
     window.__ojhCapturing=false;
   }
   function closeHkDialog(){cancelHkCapture();if(hkDialog){hkDialog.remove();hkDialog=null}}
-  function hkLabel(field){if(field==='hotkey')return hkTextOf(settings.hotkey);if(field==='toggleHotkey')return hkTextOf(settings.toggleHotkey||{alt:true,ctrl:false,shift:false,key:'s'});if(field==='copyHotkey')return hkTextOf(settings.copyHotkey||{alt:true,ctrl:false,shift:false,key:'c'});return settings.resetHotkey?hkTextOf(settings.resetHotkey):'Alt+Shift+R（默认）'}
+  function hkLabel(field){if(field==='hotkey')return hkTextOf(settings.hotkey);if(field==='toggleHotkey')return hkTextOf(settings.toggleHotkey||{alt:true,ctrl:false,shift:false,key:'s'});if(field==='copyHotkey')return hkTextOf(settings.copyHotkey||{alt:true,ctrl:false,shift:false,key:'c'});if(field==='pasteHotkey')return hkTextOf(settings.pasteHotkey||{alt:true,ctrl:false,shift:false,key:'v'});return settings.resetHotkey?hkTextOf(settings.resetHotkey):'Alt+Shift+R（默认）'}
   function startHkCapture(field,btn){
     cancelHkCapture();
     const lab=btn.closest('.ojh-hkrow').querySelector('.ojh-hkl');
@@ -934,7 +998,7 @@ int main(){
     const apply=(hk)=>{
       settings[field]=hk;saveSettings();done();lab.classList.remove('ojh-capturing','ojh-hkerr');lab.textContent=hkLabel(field);if(field==='hotkey')fab.title='OJ 助手 ('+hkText()+')';
       // 提示与其他动作重复：重复的键只会触发排在前面的那个，看起来就像"没反应"
-      const names=[['hotkey','生成'],['copyHotkey','静默复制'],['toggleHotkey','显示/隐藏'],['resetHotkey','复位']];
+      const names=[['hotkey','生成'],['copyHotkey','静默复制'],['pasteHotkey','强制粘贴'],['toggleHotkey','显示/隐藏'],['resetHotkey','复位']];
       const dup=names.filter(x=>x[0]!==field).find(x=>{const o=settings[x[0]];return o&&o.key!=='none'&&hkTextOf(o)===hkTextOf(hk)});
       if(dup)showToast('⚠ 与「'+dup[1]+'」快捷键重复，重复时只会触发先生效的那个');
     };
@@ -986,26 +1050,28 @@ int main(){
       <div class="ojh-hkhd"><span>⌨ 快捷键设置</span><span class="ojh-hkclose" id="ojh-hkclose">✕</span></div>
       <div class="ojh-hkrow"><div><div class="ojh-hkl">${hkLabel('hotkey')}</div><div class="ojh-hkd">按此键直接抓取当前题目并生成解答</div></div><button class="ojh-hkbtn" data-f="hotkey">修改</button></div>
       <div class="ojh-hkrow"><div><div class="ojh-hkl">${hkLabel('copyHotkey')}</div><div class="ojh-hkd">静默生成并复制代码到剪贴板（不显示面板）</div></div><button class="ojh-hkbtn" data-f="copyHotkey">修改</button></div>
+      <div class="ojh-hkrow"><div><div class="ojh-hkl">${hkLabel('pasteHotkey')}</div><div class="ojh-hkd">强制粘贴：绕过网站粘贴检测，把最近复制的代码直接注入焦点编辑器</div></div><button class="ojh-hkbtn" data-f="pasteHotkey">修改</button></div>
       <div class="ojh-hkrow"><div><div class="ojh-hkl">${hkLabel('toggleHotkey')}</div><div class="ojh-hkd">显示/隐藏悬浮球：按一次隐藏，再按一次显示</div></div><button class="ojh-hkbtn" data-f="toggleHotkey">修改</button></div>
       <div class="ojh-hkrow"><div><div class="ojh-hkl">${hkLabel('resetHotkey')}</div><div class="ojh-hkd">恢复悬浮球与面板的默认位置</div></div><div style="display:flex;gap:6px;flex-shrink:0"><button class="ojh-hkbtn" data-f="resetHotkey">修改</button><button class="ojh-hkbtn" id="ojh-hknone">设为无</button></div></div>
-      <div class="ojh-hkrow" style="border-top:1px solid #e2e8f0"><div><div class="ojh-hkl">恢复默认快捷键</div><div class="ojh-hkd">Alt+G 生成 / Alt+C 静默复制 / Alt+S 显隐 / Alt+Shift+R 复位</div></div><button class="ojh-hkbtn" id="ojh-hkreset">恢复默认</button></div>
+      <div class="ojh-hkrow" style="border-top:1px solid #e2e8f0"><div><div class="ojh-hkl">恢复默认快捷键</div><div class="ojh-hkd">Alt+G 生成 / Alt+C 静默复制 / Alt+V 强制粘贴 / Alt+S 显隐 / Alt+Shift+R 复位</div></div><button class="ojh-hkbtn" id="ojh-hkreset">恢复默认</button></div>
       <div class="ojh-hktip">点「修改」后按键盘组合即可（需含 Ctrl/Alt/Shift 至少一个，Esc 取消）；复位快捷键可「设为无」彻底禁用。生成快捷键与显示/隐藏快捷键互相独立：悬浮球隐藏时生成快捷键仍能生成代码，但不会把悬浮球带出来。<br>若某个键怎么按都没反应，多半被显卡驱动 / 游戏平台 / 输入法做了全局热键（页面根本收不到），换一个组合即可，扩展本身没有问题。</div>`;
     attachOjh(hkDialog);
     placeDialog(hkDialog);makeDraggable(hkDialog);
     hkDialog.querySelector('#ojh-hkclose').onclick=closeHkDialog;
-    hkDialog.querySelector('#ojh-hknone').onclick=()=>{cancelHkCapture();settings.resetHotkey={key:'none'};saveSettings();const lab=hkDialog.querySelectorAll('.ojh-hkl')[3];lab.classList.remove('ojh-capturing','ojh-hkerr');lab.textContent='无';showToast('复位快捷键已设为无')};
+    hkDialog.querySelector('#ojh-hknone').onclick=()=>{cancelHkCapture();settings.resetHotkey={key:'none'};saveSettings();const lab=hkDialog.querySelectorAll('.ojh-hkl')[4];lab.classList.remove('ojh-capturing','ojh-hkerr');lab.textContent='无';showToast('复位快捷键已设为无')};
     hkDialog.querySelectorAll('.ojh-hkbtn[data-f]').forEach(btn=>btn.onclick=()=>startHkCapture(btn.dataset.f,btn));
     hkDialog.querySelector('#ojh-hkreset').onclick=()=>{
       cancelHkCapture();
       settings.hotkey={alt:true,ctrl:false,shift:false,key:'g'};
       settings.copyHotkey={alt:true,ctrl:false,shift:false,key:'c'};
+      settings.pasteHotkey={alt:true,ctrl:false,shift:false,key:'v'};
       settings.toggleHotkey={alt:true,ctrl:false,shift:false,key:'s'};
       settings.resetHotkey={alt:true,ctrl:false,shift:true,key:'r'};
       saveSettings();
-      const fields=['hotkey','copyHotkey','toggleHotkey','resetHotkey'];
-      hkDialog.querySelectorAll('.ojh-hkl').forEach((lab,i)=>{lab.classList.remove('ojh-capturing','ojh-hkerr');lab.textContent=hkLabel(fields[i]||'resetHotkey')});
+      const fields=['hotkey','copyHotkey','pasteHotkey','toggleHotkey','resetHotkey'];
+      hkDialog.querySelectorAll('.ojh-hkbtn[data-f]').forEach(btn=>{const f=btn.dataset.f;if(fields.indexOf(f)<0)return;const lab=btn.closest('.ojh-hkrow').querySelector('.ojh-hkl');if(lab){lab.classList.remove('ojh-capturing','ojh-hkerr');lab.textContent=hkLabel(f)}});
       fab.title='OJ 助手 ('+hkText()+')';
-      showToast('快捷键已恢复默认：Alt+G / Alt+C / Alt+S / Alt+Shift+R');
+      showToast('快捷键已恢复默认：Alt+G / Alt+C / Alt+V / Alt+S / Alt+Shift+R');
     };
     setTimeout(()=>document.addEventListener('pointerdown',function h(ev){if(hkDialog&&!hkDialog.contains(ev.target)){closeHkDialog();document.removeEventListener('pointerdown',h,true)}},true),0);
   }
@@ -1100,6 +1166,7 @@ int main(){
         <div class="ojh-submenu">
           <div class="ojh-mi" data-a="hotkey">生成快捷键：${hkText()}</div>
           <div class="ojh-mi" data-a="copyhotkey">静默复制快捷键：${hkLabel('copyHotkey')}</div>
+          <div class="ojh-mi" data-a="pastehotkey">强制粘贴快捷键：${hkLabel('pasteHotkey')}</div>
           <div class="ojh-mi" data-a="reshotkey">复位快捷键：${hkLabel('resetHotkey')}</div>
           <div class="ojh-mi" data-a="togglehotkey">显示/隐藏快捷键：${hkLabel('toggleHotkey')}</div>
         </div>
@@ -1116,7 +1183,7 @@ int main(){
     fabMenu.style.top=Math.min(e.clientY,window.innerHeight-fabMenu.offsetHeight-8)+'px';
     const sub=fabMenu.querySelector('.ojh-msub');
     sub.addEventListener('mouseenter',()=>{const sm=sub.querySelector('.ojh-submenu');requestAnimationFrame(()=>{const r=sm.getBoundingClientRect();if(r.right>window.innerWidth-8){sm.style.left='auto';sm.style.right='4px'}else{sm.style.left='calc(100% - 4px)';sm.style.right='auto'}})});
-    fabMenu.querySelectorAll('.ojh-mi[data-a]').forEach(mi=>mi.onclick=()=>{const a=mi.dataset.a;closeMenu();if(a==='toggle')toggleFab();else if(a==='hotkey'||a==='reshotkey'||a==='togglehotkey'||a==='copyhotkey'){const map={hotkey:'hotkey',reshotkey:'resetHotkey',togglehotkey:'toggleHotkey',copyhotkey:'copyHotkey'};const f=map[a];openHkDialog();const btn=hkDialog.querySelector('.ojh-hkbtn[data-f="'+f+'"]');if(btn)startHkCapture(f,btn)}else if(a==='prefs')openPrefsDialog();else if(a==='reset'){resetFab()}});
+    fabMenu.querySelectorAll('.ojh-mi[data-a]').forEach(mi=>mi.onclick=()=>{const a=mi.dataset.a;closeMenu();if(a==='toggle')toggleFab();else if(a==='hotkey'||a==='reshotkey'||a==='togglehotkey'||a==='copyhotkey'||a==='pastehotkey'){const map={hotkey:'hotkey',reshotkey:'resetHotkey',togglehotkey:'toggleHotkey',copyhotkey:'copyHotkey',pastehotkey:'pasteHotkey'};const f=map[a];openHkDialog();const btn=hkDialog.querySelector('.ojh-hkbtn[data-f="'+f+'"]');if(btn)startHkCapture(f,btn)}else if(a==='prefs')openPrefsDialog();else if(a==='reset'){resetFab()}});
     fabMenu.querySelectorAll('.ojh-swatch').forEach(sw=>sw.onclick=()=>{
       const t=sw.dataset.t;
       if(t==='custom'){
@@ -1295,14 +1362,13 @@ int main(){
     }
     const thk=settings.toggleHotkey;
     if(thk&&thk.key!=='none'&&combo(e,thk)){e.preventDefault();toggleFab();return}
-    // Alt+V：强制粘贴——绕过网站粘贴检测，直接把最近复制的代码注入焦点编辑器
-    if(e.altKey&&!e.ctrlKey&&!e.shiftKey&&(e.key||'').toLowerCase()==='v'){
-      e.preventDefault();forcePaste();return
-    }
+    // 强制粘贴——绕过网站粘贴检测，直接把最近复制的代码注入焦点编辑器（默认 Alt+V，可自定义）
+    const phk=settings.pasteHotkey;
+    if(phk&&phk.key!=='none'&&combo(e,phk)){e.preventDefault();forcePaste();return}
     // 按的是默认键、但该动作已被改到别的键：给出提示，避免"按了没反应"
     if(e.altKey&&!e.ctrlKey&&!e.shiftKey){
       const k=(e.key||'').toLowerCase();
-      const DEF={g:['hotkey','抓题生成'],c:['copyHotkey','静默复制'],s:['toggleHotkey','显隐悬浮球']};
+      const DEF={g:['hotkey','抓题生成'],c:['copyHotkey','静默复制'],s:['toggleHotkey','显隐悬浮球'],v:['pasteHotkey','强制粘贴']};
       const d=DEF[k];
       if(d){
         const cur=settings[d[0]];
@@ -1361,10 +1427,6 @@ int main(){
       if(action==='generate'){applyOpen();refetch();$('#ojh-auto').click()}
       else if(action==='toggle'){toggleFab()}
       else if(action==='reset'){resetFab()}
-      else if(action==='getlast'){
-        // 子 frame 请求最近复制的代码（用于子 frame 里的 Alt+V 注入）
-        try{window.postMessage({type:'__ojh_last',text:__ojhLastCopied||''},'*')}catch(_){}
-      }
       else if(action==='pasteforce'){forcePaste()}
       else if(action==='copysilent'){
         if(drawer.classList.contains('ojh-open')){
@@ -1400,9 +1462,15 @@ int main(){
   // 接收 iframe 子 frame postMessage 转发
   window.addEventListener('message',ev=>{
     if(ev.source===window)return;
-    if(ev.data&&ev.data.type==='__ojh_hotkey'){fire(ev.data.action)}
+    if(ev.data&&ev.data.type==='__ojh_hotkey'){
+      if(ev.data.action==='getlast'){
+        // 子 frame 里按了强制粘贴：把最近复制的代码回给发起者（必须回 ev.source，不能 post 给自己）
+        try{ev.source.postMessage({type:'__ojh_last',text:__ojhLastCopied||''},'*')}catch(_){}
+      }else fire(ev.data.action);
+    }
     if(ev.data&&ev.data.type==='__ojh_inject_done'){
-      showToast(ev.data.ok?'已注入编辑器（绕过粘贴检测）':'注入失败：请先点一下代码编辑器再按 Alt+V');
+      const m=ev.data.mode;
+      showToast(ev.data.ok?(m==='chunked'?'已注入（分块模式）':((m==='typed'||m==='typed-unsure')?'已尝试注入，请检查编辑器':'已注入编辑器（绕过粘贴检测）')):'注入失败：点一下代码区再按 '+hkLabel('pasteHotkey'));
     }
   });
   // 接收 background 消息：__ojh_cmds_action = 扩展级快捷键；__ojh_ping = 热重载探活

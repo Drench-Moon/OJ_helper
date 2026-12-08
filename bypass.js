@@ -182,6 +182,17 @@
     };
   } catch (_) {}
 
+  /* ===== 4b. 记录最近一次鼠标落点（焦点识别失败时的兜底定位） ===== */
+  let LAST_POINTER_TARGET = null, LAST_POINTER_AT = 0;
+  try {
+    reg(document, 'pointerdown', function (e) {
+      try {
+        LAST_POINTER_TARGET = (e.composedPath && e.composedPath()[0]) || e.target;
+        LAST_POINTER_AT = Date.now();
+      } catch (_) {}
+    }, true);
+  } catch (_) {}
+
   /* ===== 5. 捕获阶段 copy 监听：抓令牌 / 水印 / 真实复制时间 =====
      注意：必须用 reg()（内部走 _origAddEvent），否则会被上面的 hook 记录进
      SITE_COPY_HANDLERS，syncSiteCache 调用时会误调自己、污染 LAST_REAL_COPY */
@@ -212,6 +223,7 @@
   /* ===== 7. 编辑器目标识别 ===== */
   function editableFrom(t) {
     if (!t || t.nodeType !== 1) return null;
+    if (t.closest && t.closest('[id^="ojh-"]')) return null;   // 我们自己的 UI 不算编辑器
     if (t.closest && t.closest('.CodeMirror')) return { kind: 'cm5', el: t.closest('.CodeMirror') };
     if (t.closest && t.closest('.ace_editor')) return { kind: 'ace', el: t.closest('.ace_editor') };
     if (t.closest && t.closest('.monaco-editor')) return { kind: 'monaco', el: t.closest('.monaco-editor') };
@@ -219,12 +231,70 @@
     const tag = (t.tagName || '').toLowerCase();
     if (tag === 'textarea' || tag === 'input') return { kind: 'field', el: t };
     if (t.isContentEditable) return { kind: 'ce', el: t };
+    // 自定义编辑器（自带 tabindex / role=textbox 的容器）：尽力而为注入
+    if (t.hasAttribute && (t.hasAttribute('tabindex') || t.getAttribute('role') === 'textbox')) {
+      return { kind: 'custom', el: t.getAttribute('role') === 'textbox' ? t : (t.closest('[role="textbox"]') || t) };
+    }
     return null;
   }
+  // 穿透 Shadow DOM 取真实焦点元素
+  function deepActive() {
+    let a = null;
+    try { a = document.activeElement; } catch (_) { return null; }
+    let guard = 0;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement && guard++ < 10) {
+      a = a.shadowRoot.activeElement;
+    }
+    return a;
+  }
   function activeEditable() {
-    const ae = document.activeElement;
+    const ae = deepActive();
     if (!ae || ae === document.body || ae === document.documentElement) return null;
     return editableFrom(ae);
+  }
+  // 兜底猜测：找页面上面积最大的可见编辑器（焦点没落在编辑器上时也能注入）
+  function guessEditable() {
+    try {
+      const groups = [
+        ['.cm-editor', '.CodeMirror', '.ace_editor', '.monaco-editor'],
+        ['textarea', '[contenteditable="true"]', '[contenteditable=""]', '[role="textbox"]']
+      ];
+      for (const sels of groups) {
+        let best = null, bestArea = 0;
+        for (const s of sels) {
+          const list = document.querySelectorAll(s);
+          for (const el of list) {
+            if (el.closest('[id^="ojh-"]')) continue;
+            const tg = (el.tagName || '').toLowerCase();
+            if ((tg === 'textarea' || tg === 'input') && (el.disabled || el.readOnly)) continue;   // 只读展示框不算编辑器
+            const r = el.getBoundingClientRect();
+            if (r.width < 60 || r.height < 16) continue;
+            let cs;
+            try { cs = getComputedStyle(el); } catch (_) { continue; }
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+            const area = r.width * r.height;
+            if (area > bestArea) { bestArea = area; best = el; }
+          }
+        }
+        if (best) {
+          const t = editableFrom(best);
+          if (t) return t;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+  // 统一解析注入目标：显式目标 → 当前焦点（含 Shadow DOM）→ 最近鼠标落点 → 全页扫描
+  function resolveTarget(targetEl) {
+    let t = targetEl ? editableFrom(targetEl) : null;
+    if (t) return t;
+    t = activeEditable();
+    if (t) return t;
+    if (LAST_POINTER_TARGET && Date.now() - LAST_POINTER_AT < 15000) {
+      t = editableFrom(LAST_POINTER_TARGET);
+      if (t) return t;
+    }
+    return guessEditable();
   }
 
   /* ===== 8. 内容快照（检测网站是否放行粘贴） ===== */
@@ -248,7 +318,7 @@
   /* ===== 9. 注入核心：绕过 paste 事件，直接写入编辑器 =====
       targetEl 可选：兜底场景（paste/keydown 代理）焦点可能已移动，显式传目标更稳 */
   function injectText(text, targetEl) {
-    const t = targetEl ? editableFrom(targetEl) : activeEditable();
+    const t = resolveTarget(targetEl);
     if (!t) return { ok: false, why: 'no-target' };
     try {
       switch (t.kind) {
@@ -325,6 +395,25 @@
           t.el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
           break;
         }
+        case 'custom': {
+          // 自定义编辑器：先试真实编辑管线，不行再逐字符派发键盘/输入事件（个别自制编辑器会在 keydown 里插字）
+          t.el.focus();
+          let ok = false;
+          try { if (_execCommand) ok = _execCommand('insertText', false, text); } catch (_) {}
+          if (!ok) {
+            for (const ch of Array.from(String(text))) {
+              const kc = ch.charCodeAt(0);
+              try {
+                t.el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true }));
+                t.el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, charCode: kc, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
+                t.el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
+                t.el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+                t.el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+              } catch (_) {}
+            }
+          }
+          break;
+        }
         case 'field': {
           // React/Vue 受控组件：原生 setter 绕过框架的 value tracker + input 事件同步状态
           const setter = NATIVE_SETTERS[t.el.tagName];
@@ -375,14 +464,19 @@
     });
   }
 
-  /* ===== 9c. 回滚守卫注入：先快速注入，被网站回滚/拒绝时自动分块重试 ===== */
+  /* ===== 9c. 回滚守卫注入：先快速注入，被网站回滚/拒绝时自动分块、再逐字重试 ===== */
   async function injectGuarded(text, targetEl) {
-    const t0 = targetEl ? editableFrom(targetEl) : activeEditable();
+    const t0 = resolveTarget(targetEl);
     if (!t0) return { ok: false, why: 'no-target' };
+    // 自定义编辑器无法读取内容快照做回滚验证：只尝试一次，让用户自行检查（避免重复注入）
+    if (t0.kind === 'custom') {
+      const once = injectText(text, targetEl);
+      return once.ok ? { ok: true, mode: 'typed-unsure', kind: 'custom' } : once;
+    }
     const fast = injectText(text, targetEl);
     if (!fast.ok) return fast;
     await new Promise(r => setTimeout(r, 300));
-    let cur = targetEl ? editableFrom(targetEl) : activeEditable();
+    let cur = resolveTarget(targetEl);
     if (cur && snapshotOf(cur).indexOf(text) !== -1) {
       return { ok: true, mode: 'fast', kind: t0.kind };
     }
@@ -390,11 +484,52 @@
     const slow = await injectChunked(text, targetEl, 60);
     if (!slow.ok) return slow;
     await new Promise(r => setTimeout(r, 400));
-    cur = targetEl ? editableFrom(targetEl) : activeEditable();
+    cur = resolveTarget(targetEl);
     if (cur && snapshotOf(cur).indexOf(text) !== -1) {
       return { ok: true, mode: 'chunked', chunks: slow.chunks };
     }
+    // 分块也被回滚：最后尝试逐字模拟输入（走真实编辑管线，最接近人工打字）
+    const typed = await injectTyped(text, targetEl);
+    if (typed.ok) {
+      if (t0.kind === 'custom') return { ok: true, mode: 'typed-unsure', kind: t0.kind };
+      await new Promise(r => setTimeout(r, 400));
+      cur = resolveTarget(targetEl);
+      if (cur && snapshotOf(cur).indexOf(text) !== -1) return { ok: true, mode: 'typed', kind: t0.kind };
+    }
     return { ok: false, why: 'rollback-detected' };
+  }
+
+  /* ===== 9d. 逐字模拟输入（最终兜底）=====
+     注意：浏览器里纯 JS 无法伪造 trusted 键盘事件，dispatchEvent 出来的按键不会真的打字；
+     这里走 execCommand('insertText') 的真实编辑管线，每个字符单独插入，让 input 事件的
+     频率/粒度接近人工输入。对自定义编辑器再叠加 keydown/beforeinput/input 事件模拟。 */
+  function injectTyped(text, targetEl) {
+    return new Promise(res => {
+      const t = resolveTarget(targetEl);
+      if (!t) { res({ ok: false, why: 'no-target' }); return; }
+      try {
+        t.el.focus();
+        if (t.kind === 'field') {
+          const n = (t.el.value || '').length;
+          try { t.el.setSelectionRange(n, n); } catch (_) {}
+        }
+      } catch (_) {}
+      const perChar = (t.kind === 'field' || t.kind === 'ce' || t.kind === 'custom');
+      const pieces = perChar ? Array.from(String(text)) : chunkOf(text);
+      let i = 0;
+      const step = () => {
+        if (i >= pieces.length) { res({ ok: true, mode: 'typed', kind: t.kind }); return; }
+        const p = pieces[i++];
+        let ok = false;
+        try { ok = _execCommand ? _execCommand('insertText', false, p) : false; } catch (_) {}
+        if (!ok) {
+          const r = injectText(p, targetEl);
+          if (!r.ok) { res(r); return; }
+        }
+        setTimeout(step, perChar ? (4 + Math.random() * 5) : (20 + Math.random() * 20));
+      };
+      step();
+    });
   }
 
   /* ===== 10. 复制核心：4 路径 ===== */
