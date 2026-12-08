@@ -302,7 +302,7 @@
         const b=document.createElement('div');
         b.id='ojh-update-banner';
         b.innerHTML='<span>🎉 新版本 v'+esc(info.latest)+' 已发布（当前 v'+esc(info.local)+'）</span><span class="ojh-up-btn">点此更新</span>';
-        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.33','_blank');
+        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.34','_blank');
         drawer.insertBefore(b,drawer.firstChild);
       });
     }catch(_){}
@@ -1150,13 +1150,13 @@ int main(){
     checkDialog.innerHTML=`
       <div class="ojh-hkhd"><span>🧪 代码检查</span><span class="ojh-hkclose" id="ojh-checkclose">✕</span></div>
       <div class="ojh-checkbody">
+        <div class="ojh-result" id="ojh-check-result" style="display:none;margin-top:0;margin-bottom:10px"></div>
         <div class="ojh-field"><label>题目描述（自动抓取，可编辑）</label><textarea id="ojh-check-problem"></textarea></div>
         <div class="ojh-field"><label>当前页面已输入的代码（自动读取，也可手动粘贴）</label><textarea id="ojh-check-code" placeholder="点「从编辑器重新读取」，或直接把已有代码粘贴到这里"></textarea></div>
         <div class="ojh-actions">
           <button class="ojh-btn primary" id="ojh-check-run">开始检查</button>
           <button class="ojh-btn" id="ojh-check-read">从编辑器重新读取</button>
         </div>
-        <div class="ojh-result" id="ojh-check-result" style="display:none"></div>
       </div>
       <div id="ojh-check-resize" title="拖动调整大小"></div>`;
     attachOjh(checkDialog);
@@ -1198,6 +1198,7 @@ int main(){
       if(code.length<5){showToast('请先读取或粘贴要检查的代码');return}
       checkBusy=true;btn.disabled=true;btn.textContent='检查中…';
       resEl.style.display='block';resEl.innerHTML='<b>正在分析现有代码…</b>';
+      try{checkDialog.querySelector('.ojh-checkbody').scrollTop=0}catch(_){}
       try{
         const payload={title:title.value.trim(),language:lang.value,problem:prob,code:code,previous:(answer.value||'').trim().slice(0,6000)};
         const d=await new Promise((res,rej)=>{
@@ -1206,7 +1207,8 @@ int main(){
         if(!d.ok)throw new Error(d.error||'未知错误');
         const txt=String(d.answer||'').trim();
         resEl.innerHTML='<div style="font-size:13px;line-height:1.7;color:#0f172a">'+esc(txt)+'</div>';
-      }catch(e){resEl.innerHTML='<b>检查失败：</b>'+esc(e.message||e)}
+        try{checkDialog.querySelector('.ojh-checkbody').scrollTop=0}catch(_){}
+      }catch(e){resEl.innerHTML='<b>检查失败：</b>'+esc(e.message||e);try{checkDialog.querySelector('.ojh-checkbody').scrollTop=0}catch(_){}}
       finally{checkBusy=false;btn.disabled=false;btn.textContent='开始检查'}
     };
     const maybeAutoRun=()=>{if(checkDialog&&!checkBusy&&probEl.value.trim().length>=20&&codeEl.value.trim().length>=5)runCheck()};
