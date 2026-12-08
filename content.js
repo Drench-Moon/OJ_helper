@@ -110,6 +110,28 @@
   const HISTORY_KEY = 'oj_helper_history_v1';
   const MAX_HISTORY = 50;
 
+  // ===== 实例隔离：扩展更新/热重载后旧 content script 实例仍会响应快捷键，
+  // 会和新实例各弹一个窗口。这里给自己的每个 UI 打唯一标记，并自动清理没有标记的旧 UI =====
+  const OJH_OWN = 'own_' + Math.random().toString(36).slice(2, 10);
+  const OWN_SEL = '[data-ojh-own="' + OJH_OWN + '"]';
+  function markOwn(el){ try{ el.setAttribute('data-ojh-own', OJH_OWN); }catch(_){} return el; }
+  (function isolateFromStaleInstances(){
+    const isForeign = el => el.getAttribute('data-ojh-own') !== OJH_OWN && !(el.closest && el.closest(OWN_SEL));
+    try{ document.querySelectorAll('[id^="ojh-"]').forEach(el => { if (isForeign(el)) { try{ el.remove(); }catch(_){} } }); }catch(_){}
+    try{
+      const mo = new MutationObserver(muts => {
+        for (const m of muts) {
+          for (const n of m.addedNodes) {
+            if (!n || n.nodeType !== 1) continue;
+            if (!n.id || n.id.indexOf('ojh-') !== 0) continue;
+            if (isForeign(n)) { try{ n.remove(); }catch(_){} }
+          }
+        }
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+    }catch(_){}
+  })();
+
   const style = document.createElement('style');
   style.textContent = `
     #ojh-fab{position:fixed;left:16px;bottom:76px;z-index:2147483647;width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,var(--ojh-c1,#2563eb),var(--ojh-c2,#1d4ed8));color:var(--ojh-fg,#fff);font-size:20px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 0 0 1.5px var(--ojh-ring,rgba(255,255,255,.4)),0 4px 16px rgba(0,0,0,.35);user-select:none;font-family:system-ui;touch-action:none}
@@ -212,10 +234,12 @@
   const fab = document.createElement('div');
   fab.id = 'ojh-fab'; fab.textContent = 'OJ'; fab.title = 'OJ 助手 (Alt+G)';
   fab.style.display = 'none';   // 默认隐藏，等设置读取后再由 applySettings 决定是否显示
+  markOwn(fab);
   document.documentElement.appendChild(fab);
 
   const drawer = document.createElement('div');
   drawer.id = 'ojh-drawer';
+  markOwn(drawer);
   drawer.innerHTML = `
     <div class="ojh-hd"><h3>OJ 助手 · 注入版</h3><button class="ojh-close" id="ojh-close">✕</button></div>
     <div class="ojh-body">
@@ -254,6 +278,7 @@
   document.documentElement.appendChild(drawer);
 
   const toast = document.createElement('div'); toast.id = 'ojh-toast';
+  markOwn(toast);
   document.documentElement.appendChild(toast);
 
   // 页面进入全屏（F11 或 requestFullscreen）时，把扩展 UI 移入全屏容器，否则会被浏览器隐藏
@@ -272,6 +297,7 @@
   document.addEventListener('fullscreenchange', mountOjhUI);
   // 后创建的 UI（右键菜单、设置弹窗）直接挂到全屏容器里
   function attachOjh(el) {
+    markOwn(el);
     const fe = document.fullscreenElement;
     if (fe) { ojhHome.push(el); fe.appendChild(el); }
     else { document.documentElement.appendChild(el); }
@@ -302,7 +328,7 @@
         const b=document.createElement('div');
         b.id='ojh-update-banner';
         b.innerHTML='<span>🎉 新版本 v'+esc(info.latest)+' 已发布（当前 v'+esc(info.local)+'）</span><span class="ojh-up-btn">点此更新</span>';
-        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.34','_blank');
+        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.35','_blank');
         drawer.insertBefore(b,drawer.firstChild);
       });
     }catch(_){}
@@ -1200,6 +1226,7 @@ int main(){
       resEl.style.display='block';resEl.innerHTML='<b>正在分析现有代码…</b>';
       try{checkDialog.querySelector('.ojh-checkbody').scrollTop=0}catch(_){}
       try{
+        if(!chrome.runtime||!chrome.runtime.id)throw new Error('扩展已更新，请按 F5 刷新页面');
         const payload={title:title.value.trim(),language:lang.value,problem:prob,code:code,previous:(answer.value||'').trim().slice(0,6000)};
         const d=await new Promise((res,rej)=>{
           try{chrome.runtime.sendMessage({type:'OJ_CHECK',payload},r=>{const le=chrome.runtime.lastError;if(le)rej(new Error(le.message));else res(r||{})});}catch(e){rej(e)}
@@ -1208,7 +1235,11 @@ int main(){
         const txt=String(d.answer||'').trim();
         resEl.innerHTML='<div style="font-size:13px;line-height:1.7;color:#0f172a">'+esc(txt)+'</div>';
         try{checkDialog.querySelector('.ojh-checkbody').scrollTop=0}catch(_){}
-      }catch(e){resEl.innerHTML='<b>检查失败：</b>'+esc(e.message||e);try{checkDialog.querySelector('.ojh-checkbody').scrollTop=0}catch(_){}}
+      }catch(e){
+        const msg=String((e&&e.message)||e);
+        resEl.innerHTML='<b>检查失败：</b>'+esc(/Extension context invalidated|EXT_RELOAD|扩展已更新/i.test(msg)?'扩展已更新，请按 F5 刷新页面':msg);
+        try{checkDialog.querySelector('.ojh-checkbody').scrollTop=0}catch(_){}
+      }
       finally{checkBusy=false;btn.disabled=false;btn.textContent='开始检查'}
     };
     const maybeAutoRun=()=>{if(checkDialog&&!checkBusy&&probEl.value.trim().length>=20&&codeEl.value.trim().length>=5)runCheck()};
