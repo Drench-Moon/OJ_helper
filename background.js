@@ -13,7 +13,8 @@ chrome.runtime.onInstalled.addListener(async () => {
   const cfg = await chrome.storage.local.get();
   const merged = Object.assign({}, DEFAULT_CONFIG, cfg);
   await chrome.storage.local.set(merged);
-  chrome.alarms.create('ojh_update', { periodInMinutes: 720 });
+  // 每 6 小时自动检查一次新版本
+  chrome.alarms.create('ojh_update', { periodInMinutes: 360 });
   checkForUpdate();
 });
 
@@ -128,7 +129,7 @@ const MANIFEST_SOURCES = [
   'https://raw.githubusercontent.com/Drench-Moon/OJ_helper/main/manifest.json',
 ];
 const API_RELEASES = 'https://api.github.com/repos/Drench-Moon/OJ_helper/releases?per_page=30';
-const RELEASE_TAG_FALLBACK = 'v1.11.26';
+const RELEASE_TAG_FALLBACK = 'v1.11.27';
 const FALLBACK_URL = 'https://github.com/Drench-Moon/OJ_helper/releases/tag/' + RELEASE_TAG_FALLBACK;
 const FALLBACK_ZIP = 'https://github.com/Drench-Moon/OJ_helper/releases/download/' + RELEASE_TAG_FALLBACK + '/Prompt_coding.zip';
 
@@ -171,7 +172,20 @@ function cmpVer(a, b) {
   return 0;
 }
 
-async function fetchRemoteVersion() {
+async function fetchRemoteVersion(force) {
+  // 手动检查（force=true）优先走 GitHub API 实时查询，绕过 jsdelivr CDN 缓存
+  if (force) {
+    try {
+      const resp = await fetch('https://api.github.com/repos/Drench-Moon/OJ_helper/releases/latest' + '?t=' + Date.now(), {
+        cache: 'no-store',
+        headers: { 'Accept': 'application/vnd.github+json' },
+      });
+      if (resp.ok) {
+        const j = await resp.json();
+        if (j && j.tag_name) return String(j.tag_name).replace(/^v/, '');
+      }
+    } catch (_) {}
+  }
   for (const url of MANIFEST_SOURCES) {
     try {
       const resp = await fetch(url + '?t=' + Date.now(), { cache: 'no-store' });
@@ -194,9 +208,9 @@ async function fetchRemoteVersion() {
   return null;
 }
 
-async function checkForUpdate() {
+async function checkForUpdate(force) {
   try {
-    const remoteVersion = await fetchRemoteVersion();
+    const remoteVersion = await fetchRemoteVersion(force === true);
     if (!remoteVersion) return null;
     const local = chrome.runtime.getManifest().version;
     const hasUpdate = cmpVer(remoteVersion, local) > 0;
@@ -216,7 +230,11 @@ async function checkForUpdate() {
   }
 }
 
-chrome.runtime.onStartup.addListener(() => { checkForUpdate(); });
+chrome.runtime.onStartup.addListener(() => {
+  // 兜底：确保老用户升级后闹钟周期也是 6 小时（同名 create 会覆盖旧闹钟）
+  chrome.alarms.create('ojh_update', { periodInMinutes: 360 });
+  checkForUpdate();
+});
 chrome.alarms.onAlarm.addListener(a => { if (a.name === 'ojh_update') checkForUpdate(); });
 
 function buildEndpoint(baseUrl) {
@@ -317,7 +335,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const answer = await callModel(cfg, prompt);
         sendResponse({ ok: true, answer });
       } else if (msg.type === 'OJ_UPDATE_INFO') {
-        const fresh = await checkForUpdate();
+        const fresh = await checkForUpdate(msg.force === true);
         if (fresh) { sendResponse({ ok: true, info: fresh }); return; }
         const stored = (await chrome.storage.local.get(UPDATE_KEY))[UPDATE_KEY];
         sendResponse({ ok: true, info: stored || null });

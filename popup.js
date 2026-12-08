@@ -78,10 +78,32 @@ $('save').addEventListener('click', async () => {
       s.className = 'status ok';
       s.style.cursor = 'pointer';
       s.style.textDecoration = 'underline';
-      s.onclick = () => window.open(r.info.zipUrl || 'https://github.com/Drench-Moon/OJ_helper/releases/download/v1.11.26/Prompt_coding.zip', '_blank');
+      s.onclick = () => window.open(r.info.zipUrl || 'https://github.com/Drench-Moon/OJ_helper/releases/download/v1.11.27/Prompt_coding.zip', '_blank');
     }
   } catch (_) {}
 })();
+
+// 手动检查更新（force=true 走 GitHub API 实时查询，绕过 CDN 缓存）
+$('checkUpdate').addEventListener('click', async () => {
+  setStatus('⏳ 正在检查更新...', false);
+  try {
+    const r = await chrome.runtime.sendMessage({ type: 'OJ_UPDATE_INFO', force: true });
+    if (!r || !r.ok || !r.info) { setStatus('❌ 检查失败，请确认网络能访问 GitHub', false); return; }
+    const info = r.info;
+    if (info.hasUpdate) {
+      const s = $('status');
+      s.textContent = '🎉 发现新版本 v' + info.latest + '（当前 v' + info.local + '），点此更新';
+      s.className = 'status ok';
+      s.style.cursor = 'pointer';
+      s.style.textDecoration = 'underline';
+      s.onclick = () => window.open(info.zipUrl || 'https://github.com/Drench-Moon/OJ_helper/releases/download/v1.11.27/Prompt_coding.zip', '_blank');
+    } else {
+      setStatus('✅ 已是最新版本 v' + info.local, true);
+    }
+  } catch (e) {
+    setStatus('❌ ' + (e.message || e), false);
+  }
+});
 
 // 在当前网页手动启用（不在内置支持列表里的考试/自建平台）
 $('inject').addEventListener('click', async () => {
