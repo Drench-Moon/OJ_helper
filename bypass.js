@@ -169,15 +169,20 @@
     return '';
   }
 
-  /* ===== 9. 注入核心：绕过 paste 事件，直接写入编辑器 ===== */
-  function injectText(text) {
-    const t = activeEditable();
+  /* ===== 9. 注入核心：绕过 paste 事件，直接写入编辑器 =====
+      targetEl 可选：兜底场景（paste/keydown 代理）焦点可能已移动，显式传目标更稳 */
+  function injectText(text, targetEl) {
+    const t = targetEl ? editableFrom(targetEl) : activeEditable();
     if (!t) return { ok: false, why: 'no-target' };
     try {
       switch (t.kind) {
         case 'cm5': {
           const cm = t.el.CodeMirror;
-          if (cm) { cm.replaceRange(text, cm.getCursor()); cm.focus(); break; }
+          if (cm) {
+            if (cm.somethingSelected && cm.somethingSelected()) cm.replaceSelection(text);
+            else cm.replaceRange(text, cm.getCursor());
+            cm.focus(); break;
+          }
           t.el.focus();
           if (_execCommand) _execCommand('insertText', false, text);
           break;
@@ -296,9 +301,10 @@
         try { ta.setSelectionRange(0, clean.length); } catch (_) {}
         OURS = true;   // 标记：copy 监听里跳过 LAST_REAL_COPY 更新
         const ok = _execCommand('copy');
+        OURS = false;  // 立即复位：execCommand 抛异常/未触发事件时不留残留标记
         document.body.removeChild(ta);
         if (ok) { syncSiteCache(clean); return { ok: true, path: 'B', tokenAttached: false }; }
-      } catch (_) {}
+      } catch (_) { OURS = false; }
     }
 
     /* 路径 C：writeText 纯文本 */
@@ -316,9 +322,10 @@
         ta.focus(); ta.select();
         OURS = true;
         const ok = _execCommand('copy');
+        OURS = false;  // 立即复位
         document.body.removeChild(ta);
         if (ok) { syncSiteCache(clean); return { ok: true, path: 'D', tokenAttached: false }; }
-      } catch (_) {}
+      } catch (_) { OURS = false; }
     }
     return { ok: false, why: 'all-paths-failed' };
   }
@@ -339,7 +346,7 @@
 
       const fake = {
         type: 'copy',
-        bubbles: true, cancelable: true,
+        bubbles: true, cancelable: true, composed: true,
         defaultPrevented: false,
         preventDefault() { this.defaultPrevented = true; },
         stopPropagation() {}, stopImmediatePropagation() {},
@@ -347,7 +354,8 @@
           _d: { 'text/plain': text },
           setData(t, v) { this._d[t] = v; },
           getData(t) { return t === 'text/plain' ? text : (this._d[t] || ''); },
-          types: ['text/plain']
+          types: ['text/plain'],
+          items: { length: 0, add() {}, remove() {}, clear() {} }
         }
       };
       for (const entry of SITE_COPY_HANDLERS) {
@@ -372,13 +380,14 @@
       if (!t) return;
       const at = Date.now();
       const snap = snapshotOf(t);
+      const targetEl = e.target;   // 显式传目标：400ms 内焦点可能移动
       setTimeout(function () {
         try {
-          const cur = editableFrom(e.target);
+          const cur = editableFrom(targetEl);
           if (!cur) return;
           if (snapshotOf(cur) !== snap) return;   // 内容变了：网站放行了
           if (LAST_INPUT_AT > at) return;         // 期间有过输入：放行
-          injectText(text);                        // 被拦截：绕过 paste 直接注入
+          injectText(text, targetEl);              // 被拦截：绕过 paste 直接注入
         } catch (_) {}
       }, 400);
     }, true);
@@ -398,13 +407,35 @@
       const at = Date.now();
       const snap = snapshotOf(t);
       const text = LAST_WRITE.text;
+      const targetEl = e.target;
       setTimeout(function () {
         try {
-          const cur = editableFrom(e.target);
+          const cur = editableFrom(targetEl);
           if (!cur) return;
           if (snapshotOf(cur) !== snap) return;   // 网站放行了（或 paste 事件正常插入）
           if (LAST_INPUT_AT > at) return;
-          injectText(text);                        // 被 keydown 拦截：直接注入
+          // 注入前核对剪贴板实际内容：用户可能从其它窗口复制了新内容
+          // （其它窗口的复制不会触发本页 copy 事件，LAST_REAL_COPY 感知不到）
+          const doInject = function () {
+            try {
+              // 二次检查：readText 异步期间 paste 兜底可能已注入，避免双份
+              const cur2 = editableFrom(targetEl);
+              if (!cur2) return;
+              if (snapshotOf(cur2) !== snap) return;
+              if (LAST_INPUT_AT > at) return;
+              injectText(text, targetEl);
+            } catch (_) {}
+          };
+          try {
+            if (_clipboard && _clipboard.readText) {
+              _clipboard.readText().then(function (clip) {
+                if (clip !== text) return;   // 剪贴板已变，不注入旧代码
+                doInject();
+              }).catch(doInject);
+              return;
+            }
+          } catch (_) {}
+          doInject();                          // 被 keydown 拦截：直接注入
         } catch (_) {}
       }, 350);
     }, true);
