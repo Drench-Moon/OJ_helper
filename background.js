@@ -129,7 +129,7 @@ const MANIFEST_SOURCES = [
   'https://raw.githubusercontent.com/Drench-Moon/OJ_helper/main/manifest.json',
 ];
 const API_RELEASES = 'https://api.github.com/repos/Drench-Moon/OJ_helper/releases?per_page=30';
-const RELEASE_TAG_FALLBACK = 'v1.11.29';
+const RELEASE_TAG_FALLBACK = 'v1.11.30';
 const FALLBACK_URL = 'https://github.com/Drench-Moon/OJ_helper/releases/tag/' + RELEASE_TAG_FALLBACK;
 const FALLBACK_ZIP = 'https://github.com/Drench-Moon/OJ_helper/releases/download/' + RELEASE_TAG_FALLBACK + '/Prompt_coding.zip';
 
@@ -283,6 +283,50 @@ function buildPrompt(payload, cfg) {
   return lines.join('\n');
 }
 
+/* 代码检查模式：题目 + 页面里已写的代码 +（可选）此前生成内容 → 让 AI 指出为什么不能完成题目 */
+function buildCheckPrompt(payload) {
+  const language = payload.language || 'C++17';
+  const previous = String(payload.previous || '').trim();
+  return [
+    '你是一个算法竞赛教练。下面是一道在线评测题目、此前 AI 生成的参考解答（可能有，也可能为空），以及用户当前页面里已经写好的代码。',
+    '',
+    '【硬性要求】',
+    '1. 这是纯问答任务：不要读写任何文件，不要执行任何命令，不要使用任何工具，不要提交代码。',
+    '2. 只针对"现有代码"做检查，说明它为什么不能完成题目。',
+    '3. 用中文回答，不要寒暄。',
+    '',
+    '【输出格式】',
+    '## 总体结论',
+    '（现有代码能否通过；主要问题类别：编译 / 逻辑 / 边界 / 复杂度 / 读题偏差）',
+    '',
+    '## 错误清单',
+    '逐条列出，每条格式：',
+    '1. 位置：`相关代码片段或函数名`',
+    '   - 原因：…',
+    '   - 后果：…（会得到什么错误结果或判什么错）',
+    '   - 修正方向：…（只给关键片段，不要整份重写）',
+    '',
+    '## 遗漏的题目要求',
+    '（输入输出格式、边界条件、数据范围与复杂度要求里，现有代码没覆盖的部分）',
+    '',
+    '## 可以保留的部分',
+    '（现有代码里正确的思路或片段，鼓励用户保留）',
+    '',
+    '【题目名称】' + (payload.title || '（未提供）'),
+    '【目标语言】' + language,
+    '',
+    '【题目描述】',
+    payload.problem || '（未提供）',
+    '',
+    previous ? '【此前 AI 生成的参考解答（仅供对比，可能正确也可能不完整）】\n' + previous : '【此前 AI 生成的参考解答】无',
+    '',
+    '【现有代码（需要检查）】',
+    '```' + language,
+    String(payload.code || ''),
+    '```',
+  ].join('\n');
+}
+
 async function callModel(cfg, prompt) {
   if (!cfg.apiKey) throw Object.assign(new Error('尚未配置 API Key — 请点工具栏扩展图标填写'), { code: 'NO_API_KEY' });
   const url = buildEndpoint(cfg.baseUrl);
@@ -341,6 +385,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, info: stored || null });
       } else if (msg.type === 'OJ_TEST') {
         const answer = await callModel(cfg, (msg.payload && msg.payload.prompt) || '只回复ok');
+        sendResponse({ ok: true, answer });
+      } else if (msg.type === 'OJ_CHECK') {
+        const answer = await callModel(cfg, buildCheckPrompt(msg.payload || {}));
         sendResponse({ ok: true, answer });
       } else {
         sendResponse({ ok: false, error: '未知消息类型' });

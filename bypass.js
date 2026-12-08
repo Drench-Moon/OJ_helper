@@ -532,6 +532,50 @@
     });
   }
 
+  /* ===== 9e. 读取编辑器完整代码（代码检查用，读内部文档，不受滚动/虚拟化影响） ===== */
+  function readCodeFromEditor() {
+    const t = resolveTarget(null);
+    if (!t) return { ok: false, why: 'no-target' };
+    try {
+      switch (t.kind) {
+        case 'cm5': {
+          const cm = t.el.CodeMirror;
+          if (cm && cm.getValue) return { ok: true, code: cm.getValue(), kind: 'cm5', partial: false };
+          break;
+        }
+        case 'ace': {
+          const ed = t.el.env && t.el.env.editor;
+          if (ed && ed.getValue) return { ok: true, code: ed.getValue(), kind: 'ace', partial: false };
+          break;
+        }
+        case 'monaco': {
+          const eds = (window.monaco && window.monaco.editor && window.monaco.editor.getEditors) ? window.monaco.editor.getEditors() : [];
+          for (const e of eds) {
+            try { if (e.getDomNode() === t.el || t.el.contains(e.getDomNode())) return { ok: true, code: e.getValue() || '', kind: 'monaco', partial: false }; } catch (_) {}
+          }
+          break;
+        }
+        case 'cm6': {
+          const nodes = [t.el, t.el.querySelector && t.el.querySelector('.cm-content')].filter(Boolean);
+          for (const n of nodes) {
+            try {
+              const cv = n.cmView;
+              const v = cv && (cv.view || cv.rootView || (cv.parent && cv.parent.view));
+              if (v && v.state && v.state.doc) return { ok: true, code: v.state.doc.toString(), kind: 'cm6', partial: false };
+            } catch (_) {}
+          }
+          break;
+        }
+        case 'field': return { ok: true, code: t.el.value || '', kind: 'field', partial: false };
+        case 'ce': return { ok: true, code: t.el.innerText || t.el.textContent || '', kind: 'ce', partial: false };
+        case 'custom': return { ok: true, code: t.el.innerText || t.el.textContent || '', kind: 'custom', partial: true };
+      }
+    } catch (_) {}
+    // 兜底：DOM 文本（虚拟化编辑器可能只包含可见区域，标记 partial 提示手动核对）
+    try { const dom = t.el.innerText || t.el.textContent || ''; return { ok: true, code: dom, kind: t.kind, partial: true }; } catch (_) {}
+    return { ok: false, why: 'read-failed' };
+  }
+
   /* ===== 10. 复制核心：4 路径 ===== */
   async function doCopy(text) {
     OURS = false;   // 复位：防止上一次 execCommand 异常导致标记残留
@@ -736,6 +780,7 @@
           case 'copy': out = await doCopy(d.payload || ''); break;
           case 'inject': out = injectText(d.payload || ''); break;
           case 'inject_guarded': out = await injectGuarded(d.payload || '', null); break;
+          case 'read_code': out = readCodeFromEditor(); break;
           case 'sync': out = { ok: syncSiteCache(d.payload || '') }; break;
           case 'status':
             out = {

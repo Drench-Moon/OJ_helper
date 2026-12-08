@@ -78,7 +78,7 @@ $('save').addEventListener('click', async () => {
       s.className = 'status ok';
       s.style.cursor = 'pointer';
       s.style.textDecoration = 'underline';
-      s.onclick = () => window.open(r.info.zipUrl || 'https://github.com/Drench-Moon/OJ_helper/releases/download/v1.11.29/Prompt_coding.zip', '_blank');
+      s.onclick = () => window.open(r.info.zipUrl || 'https://github.com/Drench-Moon/OJ_helper/releases/download/v1.11.30/Prompt_coding.zip', '_blank');
     }
   } catch (_) {}
 })();
@@ -96,7 +96,7 @@ $('checkUpdate').addEventListener('click', async () => {
       s.className = 'status ok';
       s.style.cursor = 'pointer';
       s.style.textDecoration = 'underline';
-      s.onclick = () => window.open(info.zipUrl || 'https://github.com/Drench-Moon/OJ_helper/releases/download/v1.11.29/Prompt_coding.zip', '_blank');
+      s.onclick = () => window.open(info.zipUrl || 'https://github.com/Drench-Moon/OJ_helper/releases/download/v1.11.30/Prompt_coding.zip', '_blank');
     } else {
       setStatus('✅ 已是最新版本 v' + info.local, true);
     }
