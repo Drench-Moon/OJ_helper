@@ -44,6 +44,21 @@
   let LAST_INPUT_AT = 0;      // 最近一次 input 事件时间
   const SITE_COPY_HANDLERS = [];   // 网站注册的 copy handler（hook addEventListener 拿到的真引用）
 
+  /* ===== 1b. 反切屏防护 =====
+     拦截网站注册的 visibilitychange / blur / focus / pagehide / pageshow / beforeunload / focusout 监听，
+     代理 document.hidden / visibilityState getter 让网站永远读到 visible。
+     注意：不覆盖 window.onblur / window.onfocus 的直接赋值（addEventListener 已经能拦住绝大多数情况，
+     但网站也可能用 window.onblur = fn 的属性方式 —— 这个稍后单独 hook）。 */
+  const VIS_BLOCK_EVENTS = new Set([
+    'visibilitychange', 'blur', 'focus', 'focusout', 'focusin',
+    'pagehide', 'pageshow', 'beforeunload', 'unload'
+  ]);
+  const SITE_VIS_HANDLERS = [];   // 被我们吞掉的切屏相关 handler（可用于调试/白名单）
+  let VIS_GUARD_ENABLED = true;   // 总开关，将来可通过通信 action 切换
+  let VIS_GUARD_CAUGHT = 0;       // 被拦截次数（status 里返回）
+  let _origDocHiddenDesc = null;  // 保存原始 getter/setter，cleanup 时恢复
+  let _origDocVisDesc = null;
+
   function validTokens() {
     return (TOKEN_TS && Date.now() - TOKEN_TS <= TOKEN_MAX_AGE) ? TOKENS : {};
   }
@@ -69,16 +84,74 @@
     } catch (_) {}
   }
 
-  /* ===== 3. Hook addEventListener：跟踪网站的 copy handler ===== */
+  /* ===== 3. Hook addEventListener：跟踪网站的 copy handler + 拦截切屏相关监听 ===== */
   try {
     EventTarget.prototype.addEventListener = function (type, handler, options) {
       try {
         if (type === 'copy' && typeof handler === 'function') {
           SITE_COPY_HANDLERS.push({ target: this, handler, options });
         }
+        // 切屏相关事件：记录但不转发 → 网站 handler 永远收不到 visibilitychange/blur 等事件
+        if (VIS_GUARD_ENABLED && VIS_BLOCK_EVENTS.has(type) && typeof handler === 'function') {
+          SITE_VIS_HANDLERS.push({ target: this, type, handler, options });
+          VIS_GUARD_CAUGHT++;
+          // 关键：这里不调用 _origAddEvent → handler 不会被注册，也就永远收不到事件
+          return undefined;
+        }
       } catch (_) {}
       return _origAddEvent.call(this, type, handler, options);
     };
+    // removeEventListener 也需要 hook：网站可能注册后又移除，如果我们不处理会导致 remove 匹配不上
+    // 但我们的拦截逻辑是"不注册"，所以网站的 remove 调用找不到目标也不会报错
+  } catch (_) {}
+
+  /* ===== 3b. 代理 document.hidden / document.visibilityState getter =====
+     网站可能不注册事件而是定时轮询读这两个属性（比事件监听更狠）。
+     我们在 document_start 时劫持 getter，让任何读取都返回 visible。 */
+  try {
+    const docProto = Document.prototype;
+    _origDocHiddenDesc = Object.getOwnPropertyDescriptor(docProto, 'hidden');
+    _origDocVisDesc = Object.getOwnPropertyDescriptor(docProto, 'visibilityState');
+    if (_origDocHiddenDesc && _origDocHiddenDesc.get) {
+      Object.defineProperty(docProto, 'hidden', {
+        configurable: true,
+        enumerable: _origDocHiddenDesc.enumerable,
+        get: function () { return false; },
+        set: _origDocHiddenDesc.set
+      });
+    }
+    if (_origDocVisDesc && _origDocVisDesc.get) {
+      Object.defineProperty(docProto, 'visibilityState', {
+        configurable: true,
+        enumerable: _origDocVisDesc.enumerable,
+        get: function () { return 'visible'; },
+        set: _origDocVisDesc.set
+      });
+    }
+  } catch (_) {}
+
+  /* ===== 3c. 代理 window.onblur / window.onfocus 属性 =====
+     网站可能用 window.onblur = fn 的属性方式绕过 addEventListener hook。
+     这里代理 setter：允许赋值但不真正挂到 onblur 上，存到一个私有属性里就行。
+     （onblur 这类属性本质是用 addEventListener('blur', fn, {once:false}) 实现的，
+      我们的 addEventListener hook 已经过滤了 blur 事件，所以属性赋值的 handler 也不会收到调用。） */
+  try {
+    const _origOnBlurDesc = Object.getOwnPropertyDescriptor(window, 'onblur');
+    if (_origOnBlurDesc && _origOnBlurDesc.set) {
+      Object.defineProperty(window, 'onblur', {
+        configurable: true, enumerable: _origOnBlurDesc.enumerable,
+        get: _origOnBlurDesc.get,
+        set: function () { /* 吞掉，不触发原始 setter */ }
+      });
+    }
+    const _origOnVisDesc = Object.getOwnPropertyDescriptor(window, 'onvisibilitychange');
+    if (_origOnVisDesc && _origOnVisDesc.set) {
+      Object.defineProperty(window, 'onvisibilitychange', {
+        configurable: true, enumerable: _origOnVisDesc.enumerable,
+        get: _origOnVisDesc.get,
+        set: function () { /* 吞掉 */ }
+      });
+    }
   } catch (_) {}
 
   /* ===== 4. 自身监听器注册表：热重载时由 background 的清理函数全部移除 ===== */
@@ -88,8 +161,6 @@
     _listeners.push({ target: target, type: type, fn: fn, capture: capture });
   }
   // 暴露给 background 的热重载清理（MAIN world func 调用）。
-  // hook（clipboard/addEventListener）不恢复：它们只是记录+转发，残留无害，
-  // 而且网站可能已在我们外面再包一层，恢复反而会破坏链。
   try {
     window.__ojhBypassCleanup = function () {
       try {
@@ -101,6 +172,11 @@
           DE.removeAttribute('data-ojh-bypass');
           DE.removeAttribute('data-ojh-ch');
           DE.removeAttribute('data-ojh-nc');
+        } catch (_) {}
+        // 恢复我们代理过的 getter（clipboard/addEventListener hook 残留无害，不恢复）
+        try {
+          if (_origDocHiddenDesc) Object.defineProperty(Document.prototype, 'hidden', _origDocHiddenDesc);
+          if (_origDocVisDesc) Object.defineProperty(Document.prototype, 'visibilityState', _origDocVisDesc);
         } catch (_) {}
       } catch (_) {}
     };
@@ -533,7 +609,15 @@
               hasWatermark: !!SITE_WATERMARK,
               siteCopyHandlers: SITE_COPY_HANDLERS.length,
               lastWriteAge: LAST_WRITE ? Math.round((Date.now() - LAST_WRITE.time) / 1000) : -1,
-              hasNativeSetters: !!(NATIVE_SETTERS['TEXTAREA'] && NATIVE_SETTERS['INPUT'])
+              hasNativeSetters: !!(NATIVE_SETTERS['TEXTAREA'] && NATIVE_SETTERS['INPUT']),
+              // 反切屏防护状态
+              visGuard: {
+                enabled: VIS_GUARD_ENABLED,
+                interceptedEvents: SITE_VIS_HANDLERS.length,   // 被拦截的 handler 数量
+                totalBlockedCalls: VIS_GUARD_CAUGHT,          // 累计拦截次数（含重复注册）
+                hiddenProxy: !!_origDocHiddenDesc,             // getter 代理是否生效
+                visStateProxy: !!_origDocVisDesc
+              }
             };
             break;
           default: out = { ok: false, why: 'unknown-action' };
