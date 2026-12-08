@@ -169,10 +169,11 @@
     .ojh-hkbtn:hover{background:var(--ojh-c1,#2563eb);color:#fff}
     .ojh-hktip{font-size:11px;color:#94a3b8;padding:8px 14px 10px}
     #ojh-checkdialog{position:fixed;z-index:2147483647;background:#fff;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.22);width:420px;max-width:92vw;font-family:system-ui;font-size:13px;color:#0f172a;overflow:hidden;display:flex;flex-direction:column;max-height:86vh}
-    .ojh-checkbody{padding:10px 12px;overflow-y:auto}
+    .ojh-checkbody{padding:10px 12px 16px;overflow-y:auto;flex:1;min-height:0}
     .ojh-checkbody .ojh-field{margin-bottom:8px}
     .ojh-checkbody textarea{width:100%;min-height:96px;resize:vertical;border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px;font:12px/1.5 ui-monospace,Consolas,monospace;box-sizing:border-box}
     .ojh-checkbody textarea:focus{outline:none;border-color:var(--ojh-c1,#2563eb)}
+    #ojh-check-resize{position:absolute;right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,var(--ojh-c1,#2563eb) 50%,var(--ojh-c1,#2563eb) 60%,transparent 60%,transparent 70%,var(--ojh-c1,#2563eb) 70%,var(--ojh-c1,#2563eb) 80%,transparent 80%);z-index:2}
     .ojh-msub{position:relative;display:flex;justify-content:space-between;align-items:center;gap:10px}
     .ojh-arrow{color:#94a3b8;font-weight:700;margin-left:auto}
     .ojh-submenu{position:absolute;left:calc(100% - 4px);top:-7px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18);padding:6px;min-width:250px;display:none;z-index:2}
@@ -296,7 +297,7 @@
         const b=document.createElement('div');
         b.id='ojh-update-banner';
         b.innerHTML='<span>🎉 新版本 v'+esc(info.latest)+' 已发布（当前 v'+esc(info.local)+'）</span><span class="ojh-up-btn">点此更新</span>';
-        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.30','_blank');
+        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.31','_blank');
         drawer.insertBefore(b,drawer.firstChild);
       });
     }catch(_){}
@@ -1043,7 +1044,13 @@ int main(){
       e.preventDefault();
       const sx=e.clientX-dlg.offsetLeft,sy=e.clientY-dlg.offsetTop;
       bar.setPointerCapture(e.pointerId);
-      const mv=ev=>{dlg.style.left=Math.max(0,Math.min(ev.clientX-sx,window.innerWidth-dlg.offsetWidth))+'px';dlg.style.top=Math.max(0,Math.min(ev.clientY-sy,window.innerHeight-dlg.offsetHeight))+'px'};
+      // 允许向下拖到屏幕外，但必须保留标题栏可见（最多隐藏到只剩标题栏）
+      const mv=ev=>{
+        const keep=Math.max(26,(bar.offsetHeight||34)-2);   // 标题栏高度
+        const x=Math.max(0,Math.min(ev.clientX-sx,window.innerWidth-dlg.offsetWidth));
+        const y=Math.max(0,Math.min(ev.clientY-sy,window.innerHeight-keep));
+        dlg.style.left=x+'px';dlg.style.top=y+'px';
+      };
       const up=()=>{bar.removeEventListener('pointermove',mv);bar.removeEventListener('pointerup',up)};
       bar.addEventListener('pointermove',mv);bar.addEventListener('pointerup',up);
     });
@@ -1109,7 +1116,8 @@ int main(){
           <button class="ojh-btn" id="ojh-check-read">从编辑器重新读取</button>
         </div>
         <div class="ojh-result" id="ojh-check-result" style="display:none"></div>
-      </div>`;
+      </div>
+      <div id="ojh-check-resize" title="拖动调整大小"></div>`;
     attachOjh(checkDialog);placeDialog(checkDialog);makeDraggable(checkDialog);
     checkDialog.querySelector('#ojh-checkclose').onclick=closeCheckDialog;
     const probEl=checkDialog.querySelector('#ojh-check-problem');
@@ -1123,10 +1131,33 @@ int main(){
         if(!silent)showToast(r.partial?'已读取（可能不完整，建议手动核对）':'已读取编辑器代码（'+r.code.length+' 字符）');
         return true;
       }
-      if(!silent)showToast('没找到编辑器代码，请手动粘贴');
+      if(!silent)showToast('没找到编辑器代码，请手动粘贴到框内');
       return false;
     };
-    readCode(true);
+    // 打开时自动读：首读失败 600ms 后再试一次（编辑器可能还没挂载好），仍失败给出明确提示
+    (async()=>{
+      if(await readCode(true))return;
+      setTimeout(async()=>{
+        if(codeEl.value.trim())return;
+        if(await readCode(true))return;
+        codeEl.placeholder='未自动读取到代码：请把右侧代码框里的内容粘贴到这里';
+      },600);
+    })();
+    // 右下角缩放
+    const rsz=checkDialog.querySelector('#ojh-check-resize');
+    if(rsz)rsz.addEventListener('pointerdown',e=>{
+      e.preventDefault();e.stopPropagation();
+      const r0=checkDialog.getBoundingClientRect();
+      const st={mx:e.clientX,my:e.clientY,w:r0.width,h:r0.height};
+      try{rsz.setPointerCapture(e.pointerId)}catch(_){}
+      const mv=ev=>{
+        const w=Math.max(320,Math.min(window.innerWidth-8,st.w+(ev.clientX-st.mx)));
+        const h=Math.max(220,Math.min(window.innerHeight-8,st.h+(ev.clientY-st.my)));
+        checkDialog.style.width=w+'px';checkDialog.style.height=h+'px';
+      };
+      const up=()=>{rsz.removeEventListener('pointermove',mv);rsz.removeEventListener('pointerup',up)};
+      rsz.addEventListener('pointermove',mv);rsz.addEventListener('pointerup',up);
+    });
     checkDialog.querySelector('#ojh-check-read').onclick=()=>readCode(false);
     checkDialog.querySelector('#ojh-check-run').onclick=async()=>{
       const btn=checkDialog.querySelector('#ojh-check-run');
@@ -1449,6 +1480,11 @@ int main(){
     // 强制粘贴——绕过网站粘贴检测，直接把最近复制的代码注入焦点编辑器（默认 Alt+V，可自定义）
     const phk=settings.pasteHotkey;
     if(phk&&phk.key!=='none'&&combo(e,phk)){e.preventDefault();forcePaste();return}
+    // Alt+Shift+G：关闭代码检查窗口（未打开时收起抽屉面板），类似其他窗口的关闭方式
+    if(e.altKey&&!e.ctrlKey&&e.shiftKey&&(e.key||'').toLowerCase()==='g'){
+      if(checkDialog){e.preventDefault();closeCheckDialog();showToast('已关闭代码检查');return}
+      if(drawer.classList.contains('ojh-open')){e.preventDefault();drawer.classList.remove('ojh-open');showToast('已收起面板');return}
+    }
     // 按的是默认键、但该动作已被改到别的键：给出提示，避免"按了没反应"
     if(e.altKey&&!e.ctrlKey&&!e.shiftKey){
       const k=(e.key||'').toLowerCase();

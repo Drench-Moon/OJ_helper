@@ -539,7 +539,16 @@
     try {
       switch (t.kind) {
         case 'cm5': {
-          const cm = t.el.CodeMirror;
+          let cm = t.el.CodeMirror;
+          if (!cm && t.el.querySelector) {
+            const inner = t.el.querySelector('.CodeMirror');
+            if (inner && inner.CodeMirror) cm = inner.CodeMirror;
+          }
+          if (!cm) {
+            // 兜底：页面里任何带实例的 .CodeMirror（vue-codemirror 包裹时经常出现）
+            const list = document.querySelectorAll('.CodeMirror');
+            for (const el of list) { if (el.CodeMirror && el.CodeMirror.getValue) { cm = el.CodeMirror; break; } }
+          }
           if (cm && cm.getValue) return { ok: true, code: cm.getValue(), kind: 'cm5', partial: false };
           break;
         }
