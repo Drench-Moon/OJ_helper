@@ -266,6 +266,61 @@
     }
   }
 
+  /* ===== 9b. 分块注入：对抗「输入速度行为分析」
+      网站可能监测 input 事件频率 / 单次插入字符量，整块 1ms 插入会被判异常。
+      分块后每块 200~400 字符、间隔 40~90ms 随机，input 事件分散到多个宏任务，
+      MutationObserver 的突变批次也随之变小，接近正常编辑节奏 */
+  function chunkOf(text) {
+    const lines = String(text || '').split('\n');
+    const chunks = [];
+    let cur = '';
+    for (const ln of lines) {
+      if (cur && cur.length + ln.length + 1 > 350) { chunks.push(cur); cur = ln; }
+      else cur = cur ? cur + '\n' + ln : ln;
+      if (cur.length > 600) { chunks.push(cur); cur = ''; }   // 超长单行硬切
+    }
+    if (cur) chunks.push(cur);
+    return chunks;
+  }
+  function injectChunked(text, targetEl, baseDelay) {
+    return new Promise(res => {
+      const chunks = chunkOf(text);
+      if (!chunks.length) { res({ ok: false, why: 'empty' }); return; }
+      let i = 0;
+      const step = () => {
+        if (i >= chunks.length) { res({ ok: true, chunks: chunks.length }); return; }
+        const r = injectText(chunks[i], targetEl);
+        i++;
+        if (!r.ok) { res(r); return; }
+        const delay = (baseDelay || 60) + Math.floor(Math.random() * 40);
+        setTimeout(step, delay);
+      };
+      step();
+    });
+  }
+
+  /* ===== 9c. 回滚守卫注入：先快速注入，被网站回滚/拒绝时自动分块重试 ===== */
+  async function injectGuarded(text, targetEl) {
+    const t0 = targetEl ? editableFrom(targetEl) : activeEditable();
+    if (!t0) return { ok: false, why: 'no-target' };
+    const fast = injectText(text, targetEl);
+    if (!fast.ok) return fast;
+    await new Promise(r => setTimeout(r, 300));
+    let cur = targetEl ? editableFrom(targetEl) : activeEditable();
+    if (cur && snapshotOf(cur).indexOf(text) !== -1) {
+      return { ok: true, mode: 'fast', kind: t0.kind };
+    }
+    // 快照里找不到我们的内容：网站回滚了（行为分析/突变监控触发）→ 分块模拟打字重试
+    const slow = await injectChunked(text, targetEl, 60);
+    if (!slow.ok) return slow;
+    await new Promise(r => setTimeout(r, 400));
+    cur = targetEl ? editableFrom(targetEl) : activeEditable();
+    if (cur && snapshotOf(cur).indexOf(text) !== -1) {
+      return { ok: true, mode: 'chunked', chunks: slow.chunks };
+    }
+    return { ok: false, why: 'rollback-detected' };
+  }
+
   /* ===== 10. 复制核心：4 路径 ===== */
   async function doCopy(text) {
     OURS = false;   // 复位：防止上一次 execCommand 异常导致标记残留
@@ -274,23 +329,14 @@
     LAST_WRITE = { text: clean, time: Date.now() };
     const tokens = validTokens();
     const tokenTypes = Object.keys(tokens);
+    // 内容哈希类令牌：旧哈希是对旧内容算的，重放必失败——
+    // 必须让网站自己的 copy handler 基于真实选区（我们的代码）重算，即路径 B 优先
+    const hasHashToken = tokenTypes.some(t => /hash|digest|checksum|fingerprint|signature/i.test(t));
 
-    /* 路径 A：ClipboardItem 多 MIME（代码 + 捕获到的令牌）
-       不追加水印：内存比对型网站做"剪贴板文本 vs 站内缓存"精确比对，
-       水印会造成不匹配；水印检测型网站由路径 B 的网站 handler 自行附加 */
-    if (_clipboard && _clipboard.write) {
-      try {
-        const parts = { 'text/plain': new Blob([clean], { type: 'text/plain' }) };
-        for (const type of tokenTypes) parts[type] = new Blob([tokens[type]], { type: type });
-        await _clipboard.write([new ClipboardItem(parts)]);
-        syncSiteCache(clean);
-        return { ok: true, path: 'A', tokenAttached: tokenTypes.length > 0 };
-      } catch (_) {}
-    }
-
-    /* 路径 B：execCommand('copy') 中转 —— 触发网站自己的 copy handler，
-       它会在真实 copy 事件里自己附加令牌/水印，并把选区文本存进内存缓存 */
-    if (_execCommand) {
+    /* 路径 B 实现：execCommand('copy') 中转 —— 触发网站自己的 copy handler，
+       它会在真实 copy 事件里自己附加令牌/水印/内容哈希，并把选区文本存进内存缓存 */
+    const tryPathB = () => {
+      if (!_execCommand) return null;
       try {
         const ta = document.createElement('textarea');
         ta.value = clean;
@@ -305,6 +351,32 @@
         document.body.removeChild(ta);
         if (ok) { syncSiteCache(clean); return { ok: true, path: 'B', tokenAttached: false }; }
       } catch (_) { OURS = false; }
+      return null;
+    };
+
+    // 哈希类令牌存在时：B 优先（让网站对真实选区重算哈希），失败再退回 A 写旧令牌兜底
+    if (hasHashToken) {
+      const b = tryPathB();
+      if (b) return b;
+    }
+
+    /* 路径 A：ClipboardItem 多 MIME（代码 + 捕获到的令牌）
+       不追加水印：内存比对型网站做"剪贴板文本 vs 站内缓存"精确比对，
+       水印会造成不匹配；水印检测型网站由路径 B 的网站 handler 自行附加 */
+    if (_clipboard && _clipboard.write) {
+      try {
+        const parts = { 'text/plain': new Blob([clean], { type: 'text/plain' }) };
+        for (const type of tokenTypes) parts[type] = new Blob([tokens[type]], { type: type });
+        await _clipboard.write([new ClipboardItem(parts)]);
+        syncSiteCache(clean);
+        return { ok: true, path: 'A', tokenAttached: tokenTypes.length > 0 };
+      } catch (_) {}
+    }
+
+    // 非哈希类令牌：A 之后走 B（execCommand 触发网站 handler 附加令牌）
+    if (!hasHashToken) {
+      const b = tryPathB();
+      if (b) return b;
     }
 
     /* 路径 C：writeText 纯文本 */
@@ -387,7 +459,7 @@
           if (!cur) return;
           if (snapshotOf(cur) !== snap) return;   // 内容变了：网站放行了
           if (LAST_INPUT_AT > at) return;         // 期间有过输入：放行
-          injectText(text, targetEl);              // 被拦截：绕过 paste 直接注入
+          injectGuarded(text, targetEl);             // 被拦截：回滚守卫注入（行为分析防护自动分块重试）
         } catch (_) {}
       }, 400);
     }, true);
@@ -423,7 +495,7 @@
               if (!cur2) return;
               if (snapshotOf(cur2) !== snap) return;
               if (LAST_INPUT_AT > at) return;
-              injectText(text, targetEl);
+              injectGuarded(text, targetEl);
             } catch (_) {}
           };
           try {
@@ -452,6 +524,7 @@
         switch (d.action) {
           case 'copy': out = await doCopy(d.payload || ''); break;
           case 'inject': out = injectText(d.payload || ''); break;
+          case 'inject_guarded': out = await injectGuarded(d.payload || '', null); break;
           case 'sync': out = { ok: syncSiteCache(d.payload || '') }; break;
           case 'status':
             out = {
