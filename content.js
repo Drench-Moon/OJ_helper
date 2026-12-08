@@ -264,6 +264,14 @@
     if (fe) { ojhHome.push(el); fe.appendChild(el); }
     else { document.documentElement.appendChild(el); }
   }
+  // 站点 SPA 整体替换 <html>/<body> 或全屏容器重建时，UI 会被摘掉；用快捷键前先确保还挂在文档里
+  function ensureUiAttached() {
+    try {
+      if (!drawer.isConnected) document.documentElement.appendChild(drawer);
+      if (!fab.isConnected) document.documentElement.appendChild(fab);
+      if (!toast.isConnected) document.documentElement.appendChild(toast);
+    } catch (_) {}
+  }
   // 注入时页面已经处于全屏（先开全屏再点「在当前网页启用」），立即挂载一次
   mountOjhUI();
   // 部分系统用 iframe/容器全屏或监听 media query，兜底再挂载一次
@@ -282,7 +290,7 @@
         const b=document.createElement('div');
         b.id='ojh-update-banner';
         b.innerHTML='<span>🎉 新版本 v'+esc(info.latest)+' 已发布（当前 v'+esc(info.local)+'）</span><span class="ojh-up-btn">点此更新</span>';
-        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.28','_blank');
+        b.onclick=()=>window.open(info.url||'https://github.com/Drench-Moon/OJ_helper/releases/tag/v1.11.29','_blank');
         drawer.insertBefore(b,drawer.firstChild);
       });
     }catch(_){}
@@ -1249,6 +1257,7 @@ int main(){
 
   // 打开时：如果有保存的位置就用保存位置，否则保持从左边滑出
   function applyOpen(){
+    ensureUiAttached();
     drawer.classList.remove('ojh-open'); void drawer.offsetHeight;
     drawer.classList.add('ojh-open','from-left');
     loadPos().then(pos=>{
@@ -1327,7 +1336,12 @@ int main(){
     if(e.repeat)return;
     const rhk=settings.resetHotkey;
     if(rhk&&rhk.key!=='none'&&combo(e,rhk)){e.preventDefault();resetFab();return}
-    if(matchHotkey(e)){e.preventDefault();applyOpen();refetch();$('#ojh-auto').click();return}
+    if(matchHotkey(e)){
+      e.preventDefault();applyOpen();refetch();
+      const au=$('#ojh-auto');
+      if(au)au.click();else showToast('界面未就绪，请按 F5 刷新答题页');
+      return
+    }
     const chk=settings.copyHotkey;
     if(chk&&chk.key!=='none'&&combo(e,chk)){
       e.preventDefault();
@@ -1424,7 +1438,7 @@ int main(){
   // === 顶层 frame：接收 iframe 子 frame 转发 + 扩展 commands API 的快捷键 ===
   const fire=(action)=>{
     try{
-      if(action==='generate'){applyOpen();refetch();$('#ojh-auto').click()}
+      if(action==='generate'){applyOpen();refetch();const au=$('#ojh-auto');if(au)au.click();else showToast('界面未就绪，请按 F5 刷新答题页')}
       else if(action==='toggle'){toggleFab()}
       else if(action==='reset'){resetFab()}
       else if(action==='pasteforce'){forcePaste()}
